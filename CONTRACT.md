@@ -32,15 +32,20 @@ Manual mode requires both dimensions. Unknown options, malformed dimensions, par
 ## Input contract
 
 - Arrow keys and `WASD` move the board.
+- `U`, `Z`, and `Backspace` undo the most recent move.
 - `H` opens the high-score view.
 - `R` starts a new board immediately.
 - `Q` and `Esc` leave the game.
 - A new tile appears only after a move changes the board.
-- Game over freezes the final board and overlays the result until an explicit restart, history, or quit action.
+- Game over freezes the final board and overlays the result until an explicit restart, undo, history, or quit action.
 - Performance history supports keyboard selection, page scrolling, mouse-wheel scrolling, direct row clicks, and snapshot browsing.
 
 ## State contract
 
+- Every board-changing move appends an unbounded undo snapshot containing the board, score, win flag, and game-over flag from immediately before the move.
+- Ineffective moves do not append undo snapshots, and undo with an empty history is a no-op.
+- Undo restores the full snapshot and resumes play from game over; a new board from `R` clears the undo history.
+- A ranked game-over score is recorded only when the finished run is committed by restart or quit, not when game over is undone.
 - The ten highest scores are persisted as JSON.
 - Every new ranked score stores the exact final 4x4 board for responsive later reconstruction.
 - The canonical path is `$XDG_DATA_HOME/2048/high-scores.json`, falling back to `$HOME/.local/share/2048/high-scores.json` through the platform data-directory API.

@@ -86,6 +86,12 @@ OPTIONS:\n\
     --tile-height <ROWS>    Tile height in manual mode (minimum: 1)\n\
     -h, --help              Print help\n\
     -V, --version           Print version\n\n\
+CONTROLS:\n\
+    Arrows / WASD          Move tiles\n\
+    U / Z / Backspace      Undo the last move (unlimited history)\n\
+    H                      High scores\n\
+    R                      Restart\n\
+    Q / Esc                Quit\n\n\
 EXAMPLES:\n\
     2048\n\
     2048 --layout compact\n\
@@ -137,5 +143,10 @@ mod tests {
     fn rejects_manual_dimensions_in_auto_mode() {
         let error = parse_args(["2048", "--tile-width", "18"]).unwrap_err();
         assert!(error.contains("require --layout manual"));
+    }
+
+    #[test]
+    fn help_documents_undo_shortcuts() {
+        assert!(help().contains("U / Z / Backspace"));
     }
 }

@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.2.0 - 2026-12-29
+
+- Add unlimited undo bound to `U`, `Z`, and `Backspace`, preserving the full board, score, win flag, and game-over flag of every prior move.
+- Allow undo directly from the frozen `GAME OVER` overlay to resume the previous position.
+- Show the undo shortcut in the welcome screen, board header, game-over overlay, and `--help` output.
+- Record ranked game-over scores only on restart or quit so undoing game over does not save an abandoned run.
+- Add unit and integration tests for multi-step undo, score restoration, game-over recovery, ineffective moves, and empty-history no-ops.
+
 ## 1.1.0 - 2026-11-05
 
 - Freeze the final board at game over and draw a visible `GAME OVER` overlay instead of clearing the result immediately.

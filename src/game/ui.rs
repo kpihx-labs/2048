@@ -21,6 +21,7 @@ use std::io::{stdout, Stdout, Write};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum GameOverAction {
     Restart,
+    Undo,
     Quit,
 }
 
@@ -66,6 +67,10 @@ impl GameUI {
                         self.logic = GameLogic::new();
                         continue;
                     }
+                    GameOverAction::Undo => {
+                        self.logic.undo();
+                        continue;
+                    }
                     GameOverAction::Quit => break,
                 }
             }
@@ -77,6 +82,13 @@ impl GameUI {
                         KeyCode::Char('s') | KeyCode::Down => self.logic.move_down(),
                         KeyCode::Char('a') | KeyCode::Left => self.logic.move_left(),
                         KeyCode::Char('d') | KeyCode::Right => self.logic.move_right(),
+                        KeyCode::Char('u')
+                        | KeyCode::Char('z')
+                        | KeyCode::Char('Z')
+                        | KeyCode::Backspace => {
+                            self.logic.undo();
+                            false
+                        }
                         KeyCode::Char('h') => {
                             self.show_high_scores(stdout)?;
                             false
@@ -112,7 +124,8 @@ impl GameUI {
             let lines = [
                 "2048",
                 "Combine equal tiles. Build the 2048 tile.",
-                "WASD / arrows: move   H: scores   R: restart   Q: quit",
+                "WASD / arrows: move   U / Z / Backspace: undo",
+                "H: scores   R: restart   Q / Esc: quit",
                 "Press any key to start",
             ];
             let start_y = height.saturating_sub(lines.len() as u16) / 2;
@@ -183,7 +196,7 @@ impl GameUI {
         );
         let title = truncate(&title, layout.board_width as usize);
         let title_x = layout.board_x + layout.board_width.saturating_sub(title.len() as u16) / 2;
-        let controls = "WASD/arrows move  H scores  R restart  Q quit";
+        let controls = "WASD/arrows move  U/Z/Bksp undo  H scores  R restart  Q quit";
         let controls = truncate(controls, layout.board_width as usize);
         let controls_x =
             layout.board_x + layout.board_width.saturating_sub(controls.len() as u16) / 2;
@@ -352,11 +365,13 @@ impl GameUI {
         Ok(())
     }
 
-    fn show_final_score_screen(&mut self, stdout: &mut Stdout) -> std::io::Result<GameOverAction> {
+    fn record_final_score(&mut self) {
         if scores::is_new_high_score(&self.high_scores, self.logic.score) {
             scores::add_high_score(&mut self.high_scores, self.logic.score, &self.logic.board);
         }
+    }
 
+    fn show_final_score_screen(&mut self, stdout: &mut Stdout) -> std::io::Result<GameOverAction> {
         loop {
             self.draw_board(stdout)?;
             let (width, height) = terminal::size()?;
@@ -368,9 +383,19 @@ impl GameUI {
             match event::read()? {
                 Event::Resize(_, _) => continue,
                 Event::Key(key) => match key.code {
-                    KeyCode::Char('r') | KeyCode::Enter => return Ok(GameOverAction::Restart),
+                    KeyCode::Char('r') | KeyCode::Enter => {
+                        self.record_final_score();
+                        return Ok(GameOverAction::Restart);
+                    }
+                    KeyCode::Char('u')
+                    | KeyCode::Char('z')
+                    | KeyCode::Char('Z')
+                    | KeyCode::Backspace => return Ok(GameOverAction::Undo),
                     KeyCode::Char('h') => self.show_high_scores(stdout)?,
-                    KeyCode::Char('q') | KeyCode::Esc => return Ok(GameOverAction::Quit),
+                    KeyCode::Char('q') | KeyCode::Esc => {
+                        self.record_final_score();
+                        return Ok(GameOverAction::Quit);
+                    }
                     _ => {}
                 },
                 _ => {}
@@ -384,19 +409,20 @@ impl GameUI {
         layout: BoardLayout,
     ) -> std::io::Result<()> {
         let width = layout.board_width.saturating_sub(2).min(48);
-        if width < 20 || layout.board_height < 7 {
+        let height = 8;
+        if width < 20 || layout.board_height < height {
             return Ok(());
         }
-        let height = 7;
         let x = layout.board_x + layout.board_width.saturating_sub(width) / 2;
         let y = layout.board_y + layout.board_height.saturating_sub(height) / 2;
         let inner = width.saturating_sub(2) as usize;
         let lines = [
             center_text("GAME OVER", inner),
             center_text(&format!("SCORE {}", self.logic.score), inner),
-            center_text("R / Enter  restart", inner),
-            center_text("H          history", inner),
-            center_text("Q / Esc    quit", inner),
+            center_text("R / Enter      restart", inner),
+            center_text("U / Z / Bksp   undo", inner),
+            center_text("H              history", inner),
+            center_text("Q / Esc        quit", inner),
         ];
 
         queue!(

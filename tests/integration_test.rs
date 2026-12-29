@@ -123,3 +123,95 @@ fn test_game_over_scenario() {
         "Board should not change after a move when game is over"
     );
 }
+
+#[test]
+fn test_multi_step_undo_restores_every_board_and_score() {
+    let mut game = GameLogic::new();
+    game.board = [[2, 2, 0, 0], [4, 0, 0, 0], [0; 4], [0; 4]];
+    game.score = 10;
+
+    let initial_board = game.board;
+    assert!(game.move_left());
+    assert_eq!(game.board[0], [4, 0, 0, 0]);
+    assert_eq!(game.score, 14);
+
+    let after_left = game.board;
+    assert!(game.move_right());
+    assert_eq!(game.board[0], [0, 0, 0, 4]);
+    assert_eq!(game.board[1], [0, 0, 0, 4]);
+    assert_eq!(game.score, 14);
+
+    let after_right = game.board;
+    assert!(game.move_up());
+    assert_eq!(game.board[0], [0, 0, 0, 8]);
+    assert_eq!(game.score, 22);
+    assert_eq!(game.undo_count(), 3);
+
+    assert!(game.undo());
+    assert_eq!(game.board, after_right);
+    assert_eq!(game.score, 14);
+
+    assert!(game.undo());
+    assert_eq!(game.board, after_left);
+    assert_eq!(game.score, 14);
+
+    assert!(game.undo());
+    assert_eq!(game.board, initial_board);
+    assert_eq!(game.score, 10);
+    assert!(!game.can_undo());
+}
+
+#[test]
+fn test_undo_restores_score_and_win_flag() {
+    let mut game = GameLogic::new();
+    game.board = [[1024, 1024, 0, 0], [0; 4], [0; 4], [0; 4]];
+    game.score = 300;
+    game.won = false;
+
+    assert!(game.move_left());
+    assert_eq!(game.score, 2348);
+    assert!(game.won);
+
+    assert!(game.undo());
+    assert_eq!(game.score, 300);
+    assert!(!game.won);
+    assert_eq!(game.board[0], [1024, 1024, 0, 0]);
+}
+
+#[test]
+fn test_empty_history_undo_is_noop() {
+    let mut game = GameLogic::new();
+    let initial = game.snapshot();
+
+    assert!(!game.can_undo());
+    assert!(!game.undo());
+    assert_eq!(game.snapshot(), initial);
+
+    game.board = [[2, 4, 8, 16], [16, 8, 4, 2], [2, 4, 8, 16], [16, 8, 4, 2]];
+    game.score = 64;
+    assert!(!game.move_left());
+    assert!(!game.undo());
+    assert_eq!(game.score, 64);
+}
+
+#[test]
+fn test_undo_from_game_over_resumes_play() {
+    let mut game = GameLogic::new();
+    game.board = [[2, 4, 2, 4], [4, 2, 4, 2], [2, 4, 2, 4], [0, 4, 2, 4]];
+    game.score = 128;
+    let initial_board = game.board;
+
+    assert!(game.move_left());
+    assert_eq!(game.board[3], [4, 2, 4, 0]);
+    // Simulate the spawned tile that freezes the board.
+    game.board[3][3] = 2;
+    assert!(!game.can_move());
+    game.game_over = true;
+
+    assert!(game.undo());
+    assert!(!game.game_over);
+    assert!(game.can_move());
+    assert_eq!(game.board, initial_board);
+    assert_eq!(game.score, 128);
+    assert!(!game.undo());
+}

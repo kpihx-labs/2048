@@ -9,7 +9,8 @@ This repository is a GPLv3 fork of [Ken VanDine's terminal-2048](https://github.
 - Responsive layout fills the current terminal or tmux pane.
 - Live redraw on terminal resize.
 - High-quality adaptive pixel numerals powered by `tui-big-text` and its tested 8x8 font.
-- Frozen game-over board with an explicit overlay and restart/history/quit choices.
+- Unlimited undo with full board and score history, available during play and from game over.
+- Frozen game-over board with an explicit overlay and restart/undo/history/quit choices.
 - Keyboard and mouse performance history with responsive final-board snapshots.
 - Five layout modes: `auto`, `compact`, `balanced`, `large`, and `manual`.
 - Explicit manual tile width and height.
@@ -69,11 +70,14 @@ Run `2048 --help` for the complete CLI contract.
 | Key | Action |
 |---|---|
 | Arrow keys or `WASD` | Move the tiles |
+| `U`, `Z`, or `Backspace` | Undo the last move (unlimited history) |
 | `H` | Show high scores |
 | `R` | Restart the board |
 | `Q` or `Esc` | Quit |
 
-At game over, the final position remains visible under a `GAME OVER` overlay. Press `R` or `Enter` to restart, `H` to inspect performance history, or `Q` to leave.
+Every valid move stores the previous board, score, and win/game-over state. Undo steps back through the entire run, including out of game over, and an empty history is a no-op. Restart clears the undo history. Ranked scores are recorded only when a finished run is committed via restart or quit, so undoing game over does not save an abandoned result.
+
+At game over, the final position remains visible under a `GAME OVER` overlay. Press `R` or `Enter` to restart, `U` / `Z` / `Backspace` to undo the fatal move, `H` to inspect performance history, or `Q` to leave.
 
 Inside history, use arrows, `j`/`k`, Page Up/Down, or the mouse wheel to move. Press `Enter` or click a performance to reconstruct its final board; use arrows or the wheel to browse neighboring snapshots.
 
@@ -94,7 +98,7 @@ make help
 make check
 ```
 
-The render geometry is pure and tested independently from the terminal backend. Tests cover auto growth, split-pane dimensions, manual dimensions, minimum-size errors, CLI validation, adaptive pixel numerals from `2` through `2048`, tile row integrity, and the original movement rules. `make check` is the sole quality gate; no redundant remote CI duplicates it.
+The render geometry is pure and tested independently from the terminal backend. Tests cover auto growth, split-pane dimensions, manual dimensions, minimum-size errors, CLI validation, adaptive pixel numerals from `2` through `2048`, tile row integrity, the original movement rules, and multi-step undo restoration. `make check` is the sole quality gate; no redundant remote CI duplicates it.
 
 Maintainers finalize a version with `make release`, which checks the project and synchronizes the branch and Cargo-derived release tag to both mirrors.
 

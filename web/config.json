@@ -33,5 +33,5 @@
     "pad": { "up": "up", "down": "down", "left": "left", "right": "right" }
   },
   "storage": { "mode": "server", "namespace": "2048" },
-  "appearance": { "theme": "dark", "motion": true }
+  "appearance": { "theme": "system", "motion": true }
 }

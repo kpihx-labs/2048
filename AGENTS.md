@@ -24,5 +24,5 @@ optional real-terminal visual smoke layer.
 - Preserve the upstream GPLv3 license and provenance.
 - Keep `auto` responsive and presets deterministic.
 - Never hardcode a home path; use platform/XDG directory APIs.
-- Install locally through `make install` and push through `make push`.
+- Install locally with `cargo install --path . --locked`. Push main to GitLab, then GitHub.
 - Do not reintroduce Snap packaging in this fork.

@@ -77,15 +77,10 @@
     <form method="dialog" class="dialog-head">
       <h2 id="dialog-title">Settings</h2><button class="icon" aria-label="Close settings">×</button>
     </form>
-    <label for="json">Configuration JSON</label>
-    <textarea id="json" rows="15" spellcheck="false"></textarea>
+    <div id="settings-fields" class="setting-fields"></div>
     <p id="settings-status" role="status"></p>
-    <div class="actions">
-      <button id="apply" class="primary" type="button">Apply &amp; start game</button>
-      <button id="import" type="button">Import</button>
-      <button id="export" type="button">Export</button>
-      <input id="file" type="file" accept=".json,application/json" hidden>
-    </div>
+    <button id="apply" class="primary" type="button">Apply settings</button>
+    <div id="settings-transfer"></div>
   </dialog>
 </body>
 </html>

@@ -1,11 +1,14 @@
+import { gamepad, keyboard, section, select, slider, title, toggle, transfer } from './settings.js';
+import { themeControl } from './theme.js';
 import init, { WebGame } from './engine.js';
 
 const $ = id => document.getElementById(id);
 const board = $('board');
 const dialog = $('dialog');
-const json = $('json');
+const shell = themeControl($('theme'));
 const directions = ['up', 'down', 'left', 'right'];
 const actions = [...directions, 'undo', 'restart', 'rescue'];
+const ruleFields = ['grid_size', 'target_tile', 'unlimited_undo', 'god_mode'];
 const defaultPads = {
   deadzone: 0.55,
   bindings: {
@@ -185,18 +188,10 @@ function track() {
   }
 }
 
-const media = matchMedia('(prefers-color-scheme: light)');
-function applyTheme() {
-  const theme = config.appearance.theme;
-  document.documentElement.dataset.theme = theme === 'system' ? (media.matches ? 'light' : 'dark') : theme;
-}
-media.addEventListener('change', () => { if (config) applyTheme(); });
-
 function createBoard() {
   const size = config.rules.grid_size;
   board.style.setProperty('--n', size);
   board.dataset.dense = String(size >= 7);
-  board.dataset.swipe = String(Object.values(config.touch.swipes).some(Boolean));
   board.setAttribute('aria-rowcount', size);
   board.setAttribute('aria-colcount', size);
   cells = [];
@@ -243,14 +238,11 @@ function render(previous, notice = '') {
     element.textContent = label;
     element.setAttribute('aria-label', value ? format(value) : 'Empty');
     if (value) {
-      const level = Math.log2(value);
-      const warm = level >= 6;
-      const mix = warm ? Math.min(100, 72 + (level - 6) * 4) : (level - 1) * 6;
-      element.style.setProperty('--tile-bg', `color-mix(in srgb, var(--tiles-high) ${mix}%, var(--tiles-low))`);
-      element.style.setProperty('--tile-ink', warm ? 'var(--tiles-high-ink)' : 'var(--tiles-low-ink)');
+      element.dataset.tier = String(Math.min(value, 4096));
       element.style.setProperty('--shrink', Math.max(1, label.length * .29));
     } else {
-      for (const property of ['--tile-bg', '--tile-ink', '--shrink']) element.style.removeProperty(property);
+      delete element.dataset.tier;
+      element.style.removeProperty('--shrink');
     }
   });
 }
@@ -270,12 +262,13 @@ function load(candidate) {
   const {next, keyBindings} = prepare(candidate);
   const {grid_size, target_tile, unlimited_undo, god_mode} = candidate.rules;
   const id = `${candidate.storage.namespace}-${grid_size}x${grid_size}-${target_tile}-${+unlimited_undo}${+god_mode}`;
+  const sameRules = config && ruleFields.every(key => candidate.rules[key] === config.rules[key]);
   if (scope !== id || config?.storage.mode !== candidate.storage.mode) records = {...emptyRecords};
   scope = id;
   config = candidate;
   keys = keyBindings;
-  applyTheme();
-  createBoard();
+  if (!sameRules) createBoard();
+  board.dataset.swipe = String(Object.values(config.touch.swipes).some(Boolean));
   $('direction-pad').hidden = !config.touch.buttons;
   for (const button of $('direction-pad').querySelectorAll('button')) {
     const action = config.touch.pad[button.dataset.direction];
@@ -289,7 +282,11 @@ function load(candidate) {
   renderRecords();
   storageNotice();
   queueRecords();
-  begin(next);
+  if (sameRules) {
+    next.free();
+    render(null);
+    track();
+  } else begin(next);
 }
 
 function act(action) {
@@ -372,51 +369,67 @@ board.addEventListener('pointerup', event => {
 board.addEventListener('lostpointercapture', event => { if (gesture?.id === event.pointerId) gesture = null; });
 for (const button of $('direction-pad').querySelectorAll('button')) button.onclick = () => act(config?.touch.pad[button.dataset.direction]);
 for (const action of ['undo', 'restart', 'rescue']) $(action).onclick = () => act(action);
-$('theme').onclick = () => {
-  if (!config) return;
-  config.appearance.theme = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark';
-  applyTheme();
-};
+let draft;
+const report = message => { $('settings-status').textContent = message; };
+
+function showSettings(candidate) {
+  draft = candidate;
+  const fields = $('settings-fields');
+  const { rules, appearance, touch, storage } = draft;
+  fields.replaceChildren();
+  select(fields, 'Grid size', Array.from({length: 11}, (_, i) => [i + 2, `${i + 2} × ${i + 2}`]),
+    rules.grid_size, value => { rules.grid_size = Number(value); });
+  select(fields, 'Target tile', Array.from({length: 30}, (_, i) => [2 ** (i + 1), format(2 ** (i + 1))]),
+    rules.target_tile, value => { rules.target_tile = Number(value); });
+  toggle(fields, 'Unlimited undo', rules.unlimited_undo, value => { rules.unlimited_undo = value; });
+  toggle(fields, 'God Mode', rules.god_mode, value => { rules.god_mode = value; });
+  select(fields, 'Theme', [['system', 'System'], ['dark', 'Obsidienne'], ['light', 'Brume']],
+    appearance.theme, value => { appearance.theme = value; });
+  toggle(fields, 'Tile animations', appearance.motion, value => { appearance.motion = value; });
+  keyboard(section(fields, 'Keyboard'), draft.keyboard, report);
+  gamepad(section(fields, 'Gamepad'), draft.gamepad);
+  const touchFields = section(fields, 'Touch');
+  toggle(touchFields, 'Direction pad', touch.buttons, value => { touch.buttons = value; });
+  slider(touchFields, 'Swipe distance (px)', touch.swipe_threshold, 8, 150, 1, value => { touch.swipe_threshold = value; });
+  const choices = [['', 'Unassigned'], ...actions.map(action => [action, title(action)])];
+  for (const direction of directions) {
+    select(touchFields, `Swipe ${direction}`, choices, touch.swipes[direction] ?? '',
+      value => { touch.swipes[direction] = value || null; });
+    select(touchFields, `Pad ${direction}`, choices, touch.pad[direction] ?? '',
+      value => { touch.pad[direction] = value || null; });
+  }
+  select(section(fields, 'Records'), 'Save records', [['server', 'On this computer'], ['browser', 'In this browser'], ['off', 'Session only']],
+    storage.mode, value => { storage.mode = value; });
+  report('');
+}
 $('settings').onclick = () => {
   if (!config) return;
-  json.value = JSON.stringify(config, null, 2);
-  $('settings-status').textContent = '';
+  const candidate = structuredClone(config);
+  candidate.appearance.theme = shell.get();
+  showSettings(candidate);
   dialog.showModal();
 };
 $('apply').onclick = () => {
   try {
-    load(JSON.parse(json.value));
+    load(draft);
+    shell.set(draft.appearance.theme);
     dialog.close();
     board.focus({preventScroll: true});
-  } catch (error) {
-    $('settings-status').textContent = String(error.message ?? error);
-  }
+  } catch (error) { report(String(error.message ?? error)); }
 };
-$('import').onclick = () => $('file').click();
-$('file').onchange = async () => {
-  const [file] = $('file').files;
-  $('file').value = '';
-  if (!file) return;
-  try {
-    json.value = await file.text();
-    $('settings-status').textContent = 'Review the configuration and apply it to start a new game.';
-  } catch {
-    $('settings-status').textContent = 'Could not read the file.';
-  }
-};
-$('export').onclick = () => {
-  const url = URL.createObjectURL(new Blob([json.value], {type:'application/json'}));
-  const link = document.createElement('a');
-  link.href = url;
-  link.download = '2048-config.json';
-  link.click();
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
-};
+transfer($('settings-transfer'), candidate => {
+  if (!dialog.open) return;
+  prepare(candidate).next.free();
+  showSettings(candidate);
+  report('Review imported settings and apply.');
+}, () => draft, '2048-config.json', report);
 
 try {
   const [, response] = await Promise.all([init(), fetch('./config.json')]);
   if (!response.ok) throw new Error('Could not load configuration.');
-  load(await response.json());
+  const startup = await response.json();
+  load(startup);
+  if (shell.get() === 'system' && startup.appearance.theme !== 'system') shell.set(startup.appearance.theme);
 } catch (error) {
   $('status').textContent = String(error.message ?? error);
 }

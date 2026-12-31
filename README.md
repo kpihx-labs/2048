@@ -25,19 +25,21 @@ This repository is a GPLv3 fork of [Ken VanDine's terminal-2048](https://github.
 ```bash
 git clone git@github.com:kpihx-labs/2048.git
 cd 2048
-make install
+make check
+cargo install --path . --locked
 ```
 
-`make install` runs the complete check suite and installs the native `2048` binary through Cargo.
+Cargo installs the native `2048` binary.
 
 ### Build without installing
 
 ```bash
-make build
-./target/release/2048
+make tui
 ```
 
 ## Play
+
+The terminal uses the background reported by `COLORFGBG` for its palette. Set `PI_UI_THEME=dark` for Obsidienne or `PI_UI_THEME=light` for Brume.
 
 ```bash
 2048
@@ -94,13 +96,10 @@ When `XDG_DATA_HOME` is unset, the standard location is `$HOME/.local/share/2048
 ## Development
 
 ```bash
-make help
 make check
 ```
 
 The render geometry is pure and tested independently from the terminal backend. Tests cover auto growth, split-pane dimensions, manual dimensions, minimum-size errors, CLI validation, adaptive pixel numerals from `2` through `2048`, tile row integrity, the original movement rules, and multi-step undo restoration. `make check` is the sole quality gate; no redundant remote CI duplicates it.
-
-Maintainers finalize a version with `make release`, which checks the project and synchronizes the branch and Cargo-derived release tag to both mirrors.
 
 ## Architecture
 
@@ -119,18 +118,17 @@ GNU GPL v3 or later. See [`LICENSE`](LICENSE). This fork preserves the upstream 
 
 ## Web game
 
-Run `make serve` to build the browser game and print its URL. The server binds to
+Run `make web` to build the browser game and print its URL. The server binds to
 loopback on a free port by default and closes on SIGINT, SIGTERM, or SIGHUP. If the requested port is occupied, open the fallback URL printed by the launcher. Building
 requires the `wasm32-unknown-unknown` Rust target and `wasm-bindgen-cli` matching
 the version in `Cargo.lock`. Serving requires Python 3.10+ and uses its standard
-library. `make web` assembles a static build in `target/web`.
+library. For static hosting, run `./scripts/build-web.sh` and serve `target/web`.
 
 Start from [the default configuration](web/config.json). Use **Settings** to
-edit, import and export JSON in the browser. Applying a configuration starts a
-new game. To reuse an exported configuration at startup, run:
+choose rules, remap controls, set the theme, and import or export a configuration file. Changing the rules starts a new game. To reuse an exported configuration at startup, run:
 
 ```sh
-make serve WEB_ARGS='--config custom.json'
+make web WEB_ARGS='--config custom.json'
 ```
 
 - `keyboard` accepts several shortcuts per action, including physical key codes

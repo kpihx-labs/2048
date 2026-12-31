@@ -29,6 +29,7 @@ pub struct GameUI {
     logic: GameLogic,
     high_scores: HighScores,
     layout_options: LayoutOptions,
+    light_tiles: bool,
 }
 
 impl GameUI {
@@ -41,6 +42,7 @@ impl GameUI {
             logic: GameLogic::new(),
             high_scores: scores::load_high_scores(),
             layout_options,
+            light_tiles: light_tiles(),
         }
     }
 
@@ -292,7 +294,7 @@ impl GameUI {
         inner_y: u16,
     ) -> std::io::Result<()> {
         let value = board[row][column];
-        let (foreground, background) = tile_colors(value);
+        let (foreground, background) = tile_colors(value, self.light_tiles);
         let labels = if value == 0 {
             Vec::new()
         } else {
@@ -687,106 +689,62 @@ fn tile_row_content(width: u16, y: u16, labels: &[LabelLine]) -> String {
     }
 }
 
-fn tile_colors(value: u16) -> (Color, Color) {
-    match value {
-        0 => (
-            Color::DarkGrey,
-            Color::Rgb {
-                r: 45,
-                g: 45,
-                b: 52,
-            },
-        ),
-        2 => (Color::Black, Color::White),
-        4 => (
-            Color::Black,
-            Color::Rgb {
-                r: 237,
-                g: 224,
-                b: 200,
-            },
-        ),
-        8 => (
-            Color::White,
-            Color::Rgb {
-                r: 242,
-                g: 177,
-                b: 121,
-            },
-        ),
-        16 => (
-            Color::White,
-            Color::Rgb {
-                r: 245,
-                g: 149,
-                b: 99,
-            },
-        ),
-        32 => (
-            Color::White,
-            Color::Rgb {
-                r: 246,
-                g: 124,
-                b: 95,
-            },
-        ),
-        64 => (
-            Color::White,
-            Color::Rgb {
-                r: 246,
-                g: 94,
-                b: 59,
-            },
-        ),
-        128 => (
-            Color::White,
-            Color::Rgb {
-                r: 237,
-                g: 207,
-                b: 114,
-            },
-        ),
-        256 => (
-            Color::White,
-            Color::Rgb {
-                r: 237,
-                g: 204,
-                b: 97,
-            },
-        ),
-        512 => (
-            Color::White,
-            Color::Rgb {
-                r: 237,
-                g: 200,
-                b: 80,
-            },
-        ),
-        1024 => (
-            Color::White,
-            Color::Rgb {
-                r: 237,
-                g: 197,
-                b: 63,
-            },
-        ),
-        2048 => (
-            Color::White,
-            Color::Rgb {
-                r: 237,
-                g: 194,
-                b: 46,
-            },
-        ),
-        _ => (
-            Color::White,
-            Color::Rgb {
-                r: 112,
-                g: 91,
-                b: 151,
-            },
-        ),
+fn light_tiles() -> bool {
+    match std::env::var("PI_UI_THEME").as_deref() {
+        Ok("light") => true,
+        Ok("dark") => false,
+        _ => std::env::var("COLORFGBG")
+            .ok()
+            .and_then(|value| value.rsplit(';').next()?.parse::<u8>().ok())
+            .is_some_and(|background| matches!(background, 7 | 9..=15)),
     }
+}
+
+fn rgb(hex: u32) -> Color {
+    Color::Rgb {
+        r: (hex >> 16) as u8,
+        g: (hex >> 8) as u8,
+        b: hex as u8,
+    }
+}
+
+fn tile_colors(value: u16, light: bool) -> (Color, Color) {
+    // Match the twelve Web tiers, including their foreground contrast.
+    const OBSIDIAN: [(u32, u32); 12] = [
+        (0xffffff, 0x495463),
+        (0x090d13, 0x7fb3d5),
+        (0xffffff, 0x175269),
+        (0x090d13, 0x69c3ae),
+        (0xffffff, 0x286047),
+        (0x090d13, 0xc8cf70),
+        (0xffffff, 0x886017),
+        (0x090d13, 0xffd36b),
+        (0xffffff, 0xa34229),
+        (0x090d13, 0xf5a982),
+        (0xffffff, 0x8a2338),
+        (0x090d13, 0xf4bdcc),
+    ];
+    const MIST: [(u32, u32); 12] = [
+        (0x090d13, 0xd4dde6),
+        (0x090d13, 0xa1cce8),
+        (0xffffff, 0x276484),
+        (0x090d13, 0xade4d7),
+        (0xffffff, 0x2f6d50),
+        (0x090d13, 0xd9e69a),
+        (0xffffff, 0x755318),
+        (0x090d13, 0xffe194),
+        (0xffffff, 0xa3402a),
+        (0x090d13, 0xffc1a4),
+        (0xffffff, 0x841c35),
+        (0x090d13, 0xef9db6),
+    ];
+    if value == 0 {
+        return (Color::Reset, rgb(if light { 0xd8e8f1 } else { 0x222226 }));
+    }
+    let palette = if light { MIST } else { OBSIDIAN };
+    let tier = value.ilog2().saturating_sub(1).min(11) as usize;
+    let (foreground, background) = palette[tier];
+    (rgb(foreground), rgb(background))
 }
 
 fn center_text(value: &str, width: usize) -> String {

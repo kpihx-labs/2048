@@ -6,6 +6,15 @@ const dialog = $('dialog');
 const json = $('json');
 const directions = ['up', 'down', 'left', 'right'];
 const actions = [...directions, 'undo', 'restart', 'rescue'];
+const defaultPads = {
+  deadzone: 0.55,
+  bindings: {
+    up: ['button:12', 'axis:1:-'], down: ['button:13', 'axis:1:+'],
+    left: ['button:14', 'axis:0:-'], right: ['button:15', 'axis:0:+'],
+    undo: ['button:1'], restart: ['button:9'], rescue: []
+  }
+};
+const controlPattern = /^(button:\d{1,2}|axis:\d{1,2}:[+-])$/;
 const arrows = { ArrowUp: '↑', ArrowDown: '↓', ArrowLeft: '←', ArrowRight: '→' };
 const number = new Intl.NumberFormat();
 const format = value => number.format(value);
@@ -17,6 +26,7 @@ let records = {...emptyRecords};
 let startedAt = null;
 let reachedTarget = false;
 let gesture;
+let heldControls = new Set();
 let writes = Promise.resolve();
 
 function shape(value, fields, label) {
@@ -31,7 +41,13 @@ function keyName(key) {
 }
 
 function prepare(candidate) {
-  shape(candidate, ['rules', 'keyboard', 'touch', 'storage', 'appearance'], 'Configuration');
+  if (candidate && !Array.isArray(candidate) && typeof candidate === 'object') {
+    candidate.gamepad ??= structuredClone(defaultPads);
+    if (candidate.touch && typeof candidate.touch === 'object' && !Array.isArray(candidate.touch)) {
+      candidate.touch.pad ??= Object.fromEntries(directions.map(direction => [direction, direction]));
+    }
+  }
+  shape(candidate, ['rules', 'keyboard', 'gamepad', 'touch', 'storage', 'appearance'], 'Configuration');
   shape(candidate.keyboard, actions, 'Keyboard');
   const keyBindings = new Map();
   for (const action of actions) {
@@ -44,12 +60,22 @@ function prepare(candidate) {
       keyBindings.set(key, action);
     }
   }
-  const {touch, storage, appearance} = candidate;
-  shape(touch, ['buttons', 'swipe_threshold', 'swipes'], 'Touch');
+  const {gamepad, touch, storage, appearance} = candidate;
+  shape(gamepad, ['deadzone', 'bindings'], 'Gamepad');
+  shape(gamepad.bindings, actions, 'Gamepad bindings');
+  const controls = Object.values(gamepad.bindings).flat();
+  if (!Number.isFinite(gamepad.deadzone) || gamepad.deadzone <= 0 || gamepad.deadzone >= 1
+      || Object.values(gamepad.bindings).some(binding => !Array.isArray(binding))
+      || controls.some(control => typeof control !== 'string' || !controlPattern.test(control))
+      || new Set(controls).size !== controls.length) {
+    throw new Error('Use unique gamepad inputs (button:0, axis:1:-) and a deadzone between 0 and 1.');
+  }
+  shape(touch, ['buttons', 'swipe_threshold', 'swipes', 'pad'], 'Touch');
   shape(touch.swipes, directions, 'Swipes');
+  shape(touch.pad, directions, 'Touch pad');
   if (typeof touch.buttons !== 'boolean'
       || !Number.isInteger(touch.swipe_threshold) || touch.swipe_threshold < 8 || touch.swipe_threshold > 150
-      || Object.values(touch.swipes).some(action => action !== null && !actions.includes(action))) {
+      || [...Object.values(touch.swipes), ...Object.values(touch.pad)].some(action => action !== null && !actions.includes(action))) {
     throw new Error('Use a swipe threshold of 8–150 pixels and a valid action or null per direction.');
   }
   shape(storage, ['mode', 'namespace'], 'Storage');
@@ -251,6 +277,12 @@ function load(candidate) {
   applyTheme();
   createBoard();
   $('direction-pad').hidden = !config.touch.buttons;
+  for (const button of $('direction-pad').querySelectorAll('button')) {
+    const action = config.touch.pad[button.dataset.direction];
+    button.disabled = !action;
+    button.setAttribute('aria-label', action ?? 'Unassigned');
+    button.textContent = arrows[`Arrow${action?.[0].toUpperCase() ?? ''}${action?.slice(1) ?? ''}`] ?? action ?? '·';
+  }
   $('bindings').textContent = actions.filter(action => config.keyboard[action].length > 0)
     .map(action => `${action[0].toUpperCase()}${action.slice(1)} ${config.keyboard[action].map(key => arrows[key] ?? key.toUpperCase()).join('/')}`)
     .join(' · ');
@@ -284,11 +316,45 @@ function act(action) {
 document.addEventListener('keydown', event => {
   if (!keys || dialog.open || event.altKey || event.ctrlKey || event.metaKey
       || (event.key === ' ' && event.target instanceof HTMLButtonElement)) return;
-  const action = keys.get(keyName(event.key));
+  const action = keys.get(`code:${event.code}`) ?? keys.get(keyName(event.key));
   if (!action) return;
   event.preventDefault();
   if (!event.repeat || directions.includes(action)) act(action);
 });
+function pollGamepads() {
+  const pressed = new Set();
+  if (config && navigator.getGamepads && document.hasFocus()) {
+    const {bindings, deadzone} = config.gamepad;
+    for (const pad of navigator.getGamepads()) {
+      if (!pad?.connected) continue;
+      for (const [action, controls] of Object.entries(bindings)) {
+        for (const control of controls) {
+          const [device, index, sign] = control.split(':');
+          const active = device === 'button' ? pad.buttons[index]?.pressed
+            : (pad.axes[index] ?? 0) * (sign === '-' ? -1 : 1) >= deadzone;
+          if (!active) continue;
+          const id = `${pad.index}/${control}`;
+          pressed.add(id);
+          if (!heldControls.has(id)) act(action);
+        }
+      }
+    }
+  }
+  heldControls = pressed;
+  requestAnimationFrame(pollGamepads);
+}
+window.addEventListener('gamepadconnected', () => {
+  if (!gamepadPolling) {
+    gamepadPolling = true;
+    requestAnimationFrame(pollGamepads);
+  }
+});
+let gamepadPolling = false;
+if (navigator.getGamepads && Array.from(navigator.getGamepads()).some(Boolean)) {
+  gamepadPolling = true;
+  requestAnimationFrame(pollGamepads);
+}
+
 board.addEventListener('pointerdown', event => {
   if (board.dataset.swipe !== 'true' || !event.isPrimary || event.pointerType === 'mouse') return;
   gesture = {id:event.pointerId, x:event.clientX, y:event.clientY};
@@ -304,7 +370,7 @@ board.addEventListener('pointerup', event => {
   act(config.touch.swipes[direction]);
 });
 board.addEventListener('lostpointercapture', event => { if (gesture?.id === event.pointerId) gesture = null; });
-for (const button of $('direction-pad').querySelectorAll('button')) button.onclick = () => act(button.dataset.direction);
+for (const button of $('direction-pad').querySelectorAll('button')) button.onclick = () => act(config?.touch.pad[button.dataset.direction]);
 for (const action of ['undo', 'restart', 'rescue']) $(action).onclick = () => act(action);
 $('theme').onclick = () => {
   if (!config) return;

@@ -14,10 +14,23 @@
     "restart": ["r"],
     "rescue": []
   },
+  "gamepad": {
+    "deadzone": 0.55,
+    "bindings": {
+      "up": ["button:12", "axis:1:-"],
+      "down": ["button:13", "axis:1:+"],
+      "left": ["button:14", "axis:0:-"],
+      "right": ["button:15", "axis:0:+"],
+      "undo": ["button:1"],
+      "restart": ["button:9"],
+      "rescue": []
+    }
+  },
   "touch": {
     "buttons": true,
     "swipe_threshold": 24,
-    "swipes": { "up": "up", "down": "down", "left": "left", "right": "right" }
+    "swipes": { "up": "up", "down": "down", "left": "left", "right": "right" },
+    "pad": { "up": "up", "down": "down", "left": "left", "right": "right" }
   },
   "storage": { "mode": "server", "namespace": "2048" },
   "appearance": { "theme": "dark", "motion": true }

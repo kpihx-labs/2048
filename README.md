@@ -120,7 +120,7 @@ GNU GPL v3 or later. See [`LICENSE`](LICENSE). This fork preserves the upstream 
 ## Web game
 
 Run `make serve` to build the browser game and print its URL. The server binds to
-loopback on a free port by default and closes on Ctrl+C or SIGTERM. Building
+loopback on a free port by default and closes on SIGINT, SIGTERM, or SIGHUP. If the requested port is occupied, open the fallback URL printed by the launcher. Building
 requires the `wasm32-unknown-unknown` Rust target and `wasm-bindgen-cli` matching
 the version in `Cargo.lock`. Serving requires Python 3.10+ and uses its standard
 library. `make web` assembles a static build in `target/web`.
@@ -132,6 +132,13 @@ new game. To reuse an exported configuration at startup, run:
 ```sh
 make serve WEB_ARGS='--config custom.json'
 ```
+
+- `keyboard` accepts several shortcuts per action, including physical key codes
+  such as `code:KeyW`. The browser merges events from attached keyboards.
+- `gamepad.bindings` maps buttons and signed axes, for example `button:12` and
+  `axis:1:-`. `gamepad.deadzone` sets the stick threshold.
+- `touch.pad` and `touch.swipes` map the four directions independently. Set a
+  direction to `null` to disable it.
 
 - `rules.grid_size` supports 2–12 cells per side. `target_tile` accepts powers
   of two from 2 to 1,073,741,824. Play can continue after reaching the target.

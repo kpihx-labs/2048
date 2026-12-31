@@ -2,7 +2,7 @@
 @font-face { font-family: JetBrains; src: url(jetbrains-mono.woff2) format("woff2"); font-weight: 100 800; font-display: swap }
 :root {
   color-scheme: dark;
-  --root: #030304; --gradient: #0e0e11; --ink: #f7f5f2; --muted: #b7b6bf;
+  --shell: linear-gradient(128deg, #030304, #060607 42%, #0a0a0c 75%, #0e0e11); --ink: #ffffff; --muted: #dcdce4;
   --surface: #151519; --surface-raised: #1e1e23; --line: #333239;
   --accent: #d4a15e; --on-accent: #1e140a; --well: #09090c; --empty: #222226;
   --tiles-low: #4a3a28; --tiles-high: #f1c784; --tiles-low-ink: #fff3e0; --tiles-high-ink: #20150b;
@@ -10,13 +10,13 @@
 }
 :root[data-theme="light"] {
   color-scheme: light;
-  --root: #f4f9fc; --gradient: #cde1ee; --ink: #050c12; --muted: #335062;
+  --shell: linear-gradient(125deg, #f4f9fc, #e2eff7 40%, #cde1ee 74%, #bcd6e7); --ink: #050c12; --muted: #355064;
   --surface: #e7f2f8; --surface-raised: #f0f7fb; --line: #a4bfce;
   --accent: #1d6f96; --on-accent: #f4f9fc; --well: #c0d8e6; --empty: #d8e8f1;
   --tiles-low: #b5d4e4; --tiles-high: #174e6b; --tiles-low-ink: #142f40; --tiles-high-ink: #f7fbff;
 }
 * { box-sizing: border-box }
-body { margin: 0; min-height: 100vh; color: var(--ink); background: linear-gradient(155deg,var(--root),var(--gradient)) fixed; font: 15px/1.5 var(--sans) }
+body { margin: 0; min-height: 100vh; color: var(--ink); background: var(--shell) fixed; font: 15px/1.5 var(--sans) }
 button,textarea { font: inherit }
 button { min-height: 42px; padding: 8px 14px; cursor: pointer; color: var(--ink); background: var(--surface-raised); border: 1px solid var(--line); border-radius: 4px; font-weight: 600 }
 button:hover:not(:disabled) { border-color: var(--accent) }

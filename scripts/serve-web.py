@@ -2,6 +2,7 @@
 """Serve the WASM game on loopback and persist records across port changes."""
 
 import argparse
+import errno
 from contextlib import closing
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -172,9 +173,15 @@ def main():
         nonlocal stopped
         stopped = True
 
-    signal.signal(signal.SIGINT, stop)
-    signal.signal(signal.SIGTERM, stop)
-    with GameServer(("127.0.0.1", args.port), GameHandler) as server:
+    for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+        signal.signal(sig, stop)
+    try:
+        server = GameServer(("127.0.0.1", args.port), GameHandler)
+    except OSError as error:
+        if error.errno != errno.EADDRINUSE or not args.port:
+            raise
+        server = GameServer(("127.0.0.1", 0), GameHandler)
+    with server:
         server.configuration = configuration
         server.database_path = args.data_dir / "web-records.sqlite3"
         print(f"http://127.0.0.1:{server.server_port}/", flush=True)

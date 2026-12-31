@@ -1,0 +1,24 @@
+{
+  "rules": {
+    "grid_size": 4,
+    "target_tile": 2048,
+    "unlimited_undo": true,
+    "god_mode": false
+  },
+  "keyboard": {
+    "up": ["ArrowUp", "w"],
+    "down": ["ArrowDown", "s"],
+    "left": ["ArrowLeft", "a"],
+    "right": ["ArrowRight", "d"],
+    "undo": ["u", "z"],
+    "restart": ["r"],
+    "rescue": []
+  },
+  "touch": {
+    "buttons": true,
+    "swipe_threshold": 24,
+    "swipes": { "up": "up", "down": "down", "left": "left", "right": "right" }
+  },
+  "storage": { "mode": "server", "namespace": "2048" },
+  "appearance": { "theme": "dark", "motion": true }
+}

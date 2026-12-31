@@ -116,3 +116,38 @@ The behavioral contract is specified in [`CONTRACT.md`](CONTRACT.md).
 ## License and provenance
 
 GNU GPL v3 or later. See [`LICENSE`](LICENSE). This fork preserves the upstream license, commit history, and attribution.
+
+## Web game
+
+Run `make serve` to build the browser game and print its URL. The server binds to
+loopback on a free port by default and closes on Ctrl+C or SIGTERM. Building
+requires the `wasm32-unknown-unknown` Rust target and `wasm-bindgen-cli` matching
+the version in `Cargo.lock`. Serving requires Python 3.10+ and uses its standard
+library. `make web` assembles a static build in `target/web`.
+
+Start from [the default configuration](web/config.json). Use **Settings** to
+edit, import and export JSON in the browser. Applying a configuration starts a
+new game. To reuse an exported configuration at startup, run:
+
+```sh
+make serve WEB_ARGS='--config custom.json'
+```
+
+- `rules.grid_size` supports 2–12 cells per side. `target_tile` accepts powers
+  of two from 2 to 1,073,741,824. Play can continue after reaching the target.
+- `rules.unlimited_undo` keeps every successful move in the current run.
+  `god_mode` also enables undo and lets you clear the smallest tile to recover
+  from a blocked board.
+- `keyboard` maps each action to an array of browser key names. A blank
+  array disables that shortcut. `touch.swipes` maps physical swipe directions
+  to actions or `null`. `touch.buttons` controls the on-screen direction pad.
+  `touch.swipe_threshold` sets the minimum swipe distance in CSS pixels.
+- `storage.mode` accepts `server`, `browser` or `off`. Server mode saves scores
+  and performance records in a local SQLite database independently of the
+  port. Use `--data-dir` to choose another location. Browser mode scopes
+  persistent records to the current origin and works on static hosting. Use
+  a stable port or hostname to reuse that origin. Off mode keeps results
+  in memory. The namespace, grid size, target and assistance settings scope
+  the records. The time to target is measured from the first successful move.
+- `appearance` selects `dark`, `light` or `system` and enables or disables
+  tile motion. The browser also honors the device’s reduced-motion preference.

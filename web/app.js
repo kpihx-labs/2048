@@ -1,0 +1,356 @@
+import init, { WebGame } from './engine.js';
+
+const $ = id => document.getElementById(id);
+const board = $('board');
+const dialog = $('dialog');
+const json = $('json');
+const directions = ['up', 'down', 'left', 'right'];
+const actions = [...directions, 'undo', 'restart', 'rescue'];
+const arrows = { ArrowUp: '↑', ArrowDown: '↓', ArrowLeft: '←', ArrowRight: '→' };
+const number = new Intl.NumberFormat();
+const format = value => number.format(value);
+const compact = new Intl.NumberFormat(undefined, {notation:'compact', maximumFractionDigits:1});
+const emptyRecords = { score: 0, tile: 0, moves: null, milliseconds: null };
+let config, game, state, scope, keys;
+let cells = [];
+let records = {...emptyRecords};
+let startedAt = null;
+let reachedTarget = false;
+let gesture;
+let writes = Promise.resolve();
+
+function shape(value, fields, label) {
+  if (!value || Array.isArray(value) || typeof value !== 'object'
+      || Object.keys(value).length !== fields.length || !fields.every(key => Object.hasOwn(value, key))) {
+    throw new Error(`${label} requires ${fields.join(', ')}.`);
+  }
+}
+
+function keyName(key) {
+  return key.length === 1 ? key.toLowerCase() : key;
+}
+
+function prepare(candidate) {
+  shape(candidate, ['rules', 'keyboard', 'touch', 'storage', 'appearance'], 'Configuration');
+  shape(candidate.keyboard, actions, 'Keyboard');
+  const keyBindings = new Map();
+  for (const action of actions) {
+    const binding = candidate.keyboard[action];
+    if (!Array.isArray(binding) || binding.some(key => typeof key !== 'string' || !key || key.length > 32)) {
+      throw new Error(`Keyboard binding "${action}" must be an array of key names.`);
+    }
+    for (const key of binding.map(keyName)) {
+      if (keyBindings.has(key)) throw new Error(`Key "${key}" is assigned more than once.`);
+      keyBindings.set(key, action);
+    }
+  }
+  const {touch, storage, appearance} = candidate;
+  shape(touch, ['buttons', 'swipe_threshold', 'swipes'], 'Touch');
+  shape(touch.swipes, directions, 'Swipes');
+  if (typeof touch.buttons !== 'boolean'
+      || !Number.isInteger(touch.swipe_threshold) || touch.swipe_threshold < 8 || touch.swipe_threshold > 150
+      || Object.values(touch.swipes).some(action => action !== null && !actions.includes(action))) {
+    throw new Error('Use a swipe threshold of 8–150 pixels and a valid action or null per direction.');
+  }
+  shape(storage, ['mode', 'namespace'], 'Storage');
+  if (!['server', 'browser', 'off'].includes(storage.mode)
+      || typeof storage.namespace !== 'string' || !/^[a-zA-Z0-9_-]{1,48}$/.test(storage.namespace)) {
+    throw new Error('Storage requires server, browser or off and a 1–48 character namespace.');
+  }
+  shape(appearance, ['theme', 'motion'], 'Appearance');
+  if (!['dark', 'light', 'system'].includes(appearance.theme) || typeof appearance.motion !== 'boolean') {
+    throw new Error('Appearance requires a dark, light or system theme and a boolean motion setting.');
+  }
+  return { next: new WebGame(JSON.stringify(candidate.rules)), keyBindings };
+}
+
+function merge(a, b) {
+  const minimum = (x, y) => x === null ? y : y === null ? x : Math.min(x, y);
+  return {
+    score: Math.max(a.score, b.score),
+    tile: Math.max(a.tile, b.tile),
+    moves: minimum(a.moves, b.moves),
+    milliseconds: minimum(a.milliseconds, b.milliseconds)
+  };
+}
+
+function parseRecords(source) {
+  shape(source, Object.keys(emptyRecords), 'Records');
+  for (const [key, value] of Object.entries(source)) {
+    if (value === null && ['moves', 'milliseconds'].includes(key)) continue;
+    if (!Number.isSafeInteger(value) || value < 0) throw new Error('Invalid records.');
+  }
+  return source;
+}
+
+async function remoteRecords(id, stats) {
+  const options = stats && {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify(stats),
+    keepalive: true
+  };
+  const response = await fetch(`./records/${encodeURIComponent(id)}`, options);
+  if (!response.ok) throw new Error(`Record storage returned ${response.status}.`);
+  return parseRecords(await response.json());
+}
+
+function renderRecords() {
+  $('best-score').textContent = format(records.score);
+  $('best-tile').textContent = records.tile ? format(records.tile) : '–';
+  $('best-moves').textContent = records.moves === null ? '–' : format(records.moves);
+  $('best-time').textContent = records.milliseconds === null ? '–' : `${(records.milliseconds / 1000).toFixed(1)} s`;
+}
+
+function storageNotice() {
+  $('storage-status').textContent = {
+    server: 'Saved on this computer',
+    browser: 'Saved in this browser',
+    off: 'Session only'
+  }[config.storage.mode];
+}
+
+function queueRecords(value) {
+  const id = scope;
+  const mode = config.storage.mode;
+  if (mode === 'off') return;
+  writes = writes.then(async () => {
+    try {
+      let saved;
+      if (mode === 'browser') {
+        const name = `2048.records.${id}`;
+        const stored = localStorage.getItem(name);
+        saved = stored ? parseRecords(JSON.parse(stored)) : emptyRecords;
+        if (value) {
+          saved = merge(saved, value);
+          localStorage.setItem(name, JSON.stringify(saved));
+        }
+      } else {
+        saved = await remoteRecords(id, value);
+      }
+      if (scope === id && config.storage.mode === mode) {
+        records = merge(records, saved);
+        renderRecords();
+        storageNotice();
+      }
+    } catch {
+      if (scope === id && config.storage.mode === mode) {
+        $('storage-status').textContent = 'Storage unavailable. Records kept for this session.';
+      }
+    }
+  });
+}
+
+function track() {
+  const tile = Math.max(...state.board);
+  const win = state.won && !reachedTarget;
+  reachedTarget ||= win;
+  const attempt = {
+    score: state.score,
+    tile,
+    moves: win ? state.moves : null,
+    milliseconds: win ? (startedAt === null ? 0 : Math.round(performance.now() - startedAt)) : null
+  };
+  const next = merge(records, attempt);
+  if (Object.keys(next).some(key => next[key] !== records[key])) {
+    records = next;
+    renderRecords();
+    queueRecords(attempt);
+  }
+}
+
+const media = matchMedia('(prefers-color-scheme: light)');
+function applyTheme() {
+  const theme = config.appearance.theme;
+  document.documentElement.dataset.theme = theme === 'system' ? (media.matches ? 'light' : 'dark') : theme;
+}
+media.addEventListener('change', () => { if (config) applyTheme(); });
+
+function createBoard() {
+  const size = config.rules.grid_size;
+  board.style.setProperty('--n', size);
+  board.dataset.dense = String(size >= 7);
+  board.dataset.swipe = String(Object.values(config.touch.swipes).some(Boolean));
+  board.setAttribute('aria-rowcount', size);
+  board.setAttribute('aria-colcount', size);
+  cells = [];
+  const rows = Array.from({length: size}, () => {
+    const row = document.createElement('div');
+    row.className = 'board-row';
+    row.setAttribute('role', 'row');
+    for (let x = 0; x < size; x++) {
+      const tile = document.createElement('div');
+      tile.className = 'tile';
+      tile.setAttribute('role', 'cell');
+      row.append(tile);
+      cells.push(tile);
+    }
+    return row;
+  });
+  board.replaceChildren(...rows);
+}
+
+function render(previous, notice = '') {
+  const target = config.rules.target_tile;
+  const peak = Math.max(...state.board);
+  $('objective').textContent = $('target').textContent = format(target);
+  $('score').textContent = format(state.score);
+  $('peak').textContent = format(peak);
+  $('moves').textContent = `${format(state.moves)} ${state.moves === 1 ? 'move' : 'moves'}`;
+  $('grid-size').textContent = `${config.rules.grid_size} × ${config.rules.grid_size} grid`;
+  $('progress').value = peak ? Math.min(1, Math.log2(peak) / Math.log2(target)) : 0;
+  $('undo').disabled = state.undo_count === 0;
+  $('undo').hidden = !config.rules.unlimited_undo && !config.rules.god_mode;
+  $('rescue').hidden = !config.rules.god_mode;
+  $('rescue').disabled = state.board.filter(Boolean).length < 2;
+  $('restart').disabled = false;
+  $('status').textContent = notice || (state.stuck
+    ? (config.rules.god_mode ? 'No moves left. Clear the smallest tile to continue.' : 'No moves left.')
+    : state.won ? 'Target reached. Keep merging!' : '');
+  cells.forEach((element, index) => {
+    const value = state.board[index];
+    const changed = previous && value !== previous.board[index];
+    element.classList.toggle('changed', Boolean(value && changed && config.appearance.motion));
+    if (element.dataset.value === String(value)) return;
+    element.dataset.value = String(value);
+    const label = value ? (config.rules.grid_size >= 7 && value >= 10000 ? compact.format(value) : String(value)) : '';
+    element.textContent = label;
+    element.setAttribute('aria-label', value ? format(value) : 'Empty');
+    if (value) {
+      const level = Math.log2(value);
+      const warm = level >= 6;
+      const mix = warm ? Math.min(100, 72 + (level - 6) * 4) : (level - 1) * 6;
+      element.style.setProperty('--tile-bg', `color-mix(in srgb, var(--tiles-high) ${mix}%, var(--tiles-low))`);
+      element.style.setProperty('--tile-ink', warm ? 'var(--tiles-high-ink)' : 'var(--tiles-low-ink)');
+      element.style.setProperty('--shrink', Math.max(1, label.length * .29));
+    } else {
+      for (const property of ['--tile-bg', '--tile-ink', '--shrink']) element.style.removeProperty(property);
+    }
+  });
+}
+
+function begin(next) {
+  game?.free();
+  game = next;
+  state = JSON.parse(game.view());
+  startedAt = null;
+  reachedTarget = false;
+  gesture = null;
+  render(null);
+  track();
+}
+
+function load(candidate) {
+  const {next, keyBindings} = prepare(candidate);
+  const {grid_size, target_tile, unlimited_undo, god_mode} = candidate.rules;
+  const id = `${candidate.storage.namespace}-${grid_size}x${grid_size}-${target_tile}-${+unlimited_undo}${+god_mode}`;
+  if (scope !== id || config?.storage.mode !== candidate.storage.mode) records = {...emptyRecords};
+  scope = id;
+  config = candidate;
+  keys = keyBindings;
+  applyTheme();
+  createBoard();
+  $('direction-pad').hidden = !config.touch.buttons;
+  $('bindings').textContent = actions.filter(action => config.keyboard[action].length > 0)
+    .map(action => `${action[0].toUpperCase()}${action.slice(1)} ${config.keyboard[action].map(key => arrows[key] ?? key.toUpperCase()).join('/')}`)
+    .join(' · ');
+  renderRecords();
+  storageNotice();
+  queueRecords();
+  begin(next);
+}
+
+function act(action) {
+  if (!game || !action || dialog.open) return;
+  if (action === 'restart') {
+    begin(new WebGame(JSON.stringify(config.rules)));
+    board.focus({preventScroll: true});
+    return;
+  }
+  const previous = state;
+  if (directions.includes(action)) {
+    if (!game.play(JSON.stringify(action))) return;
+    startedAt ??= performance.now();
+  } else if (action === 'undo') {
+    if (!game.undo()) return;
+  } else if (action === 'rescue' && !game.clear_smallest()) {
+    return;
+  }
+  state = JSON.parse(game.view());
+  render(previous, action === 'undo' ? 'Move undone.' : action === 'rescue' ? 'Smallest tile cleared.' : '');
+  track();
+}
+
+document.addEventListener('keydown', event => {
+  if (!keys || dialog.open || event.altKey || event.ctrlKey || event.metaKey
+      || (event.key === ' ' && event.target instanceof HTMLButtonElement)) return;
+  const action = keys.get(keyName(event.key));
+  if (!action) return;
+  event.preventDefault();
+  if (!event.repeat || directions.includes(action)) act(action);
+});
+board.addEventListener('pointerdown', event => {
+  if (board.dataset.swipe !== 'true' || !event.isPrimary || event.pointerType === 'mouse') return;
+  gesture = {id:event.pointerId, x:event.clientX, y:event.clientY};
+  board.setPointerCapture(event.pointerId);
+});
+board.addEventListener('pointerup', event => {
+  if (gesture?.id !== event.pointerId) return;
+  const x = event.clientX - gesture.x;
+  const y = event.clientY - gesture.y;
+  gesture = null;
+  if (Math.max(Math.abs(x), Math.abs(y)) < config.touch.swipe_threshold) return;
+  const direction = Math.abs(x) >= Math.abs(y) ? (x < 0 ? 'left' : 'right') : (y < 0 ? 'up' : 'down');
+  act(config.touch.swipes[direction]);
+});
+board.addEventListener('lostpointercapture', event => { if (gesture?.id === event.pointerId) gesture = null; });
+for (const button of $('direction-pad').querySelectorAll('button')) button.onclick = () => act(button.dataset.direction);
+for (const action of ['undo', 'restart', 'rescue']) $(action).onclick = () => act(action);
+$('theme').onclick = () => {
+  if (!config) return;
+  config.appearance.theme = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark';
+  applyTheme();
+};
+$('settings').onclick = () => {
+  if (!config) return;
+  json.value = JSON.stringify(config, null, 2);
+  $('settings-status').textContent = '';
+  dialog.showModal();
+};
+$('apply').onclick = () => {
+  try {
+    load(JSON.parse(json.value));
+    dialog.close();
+    board.focus({preventScroll: true});
+  } catch (error) {
+    $('settings-status').textContent = String(error.message ?? error);
+  }
+};
+$('import').onclick = () => $('file').click();
+$('file').onchange = async () => {
+  const [file] = $('file').files;
+  $('file').value = '';
+  if (!file) return;
+  try {
+    json.value = await file.text();
+    $('settings-status').textContent = 'Review the configuration and apply it to start a new game.';
+  } catch {
+    $('settings-status').textContent = 'Could not read the file.';
+  }
+};
+$('export').onclick = () => {
+  const url = URL.createObjectURL(new Blob([json.value], {type:'application/json'}));
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = '2048-config.json';
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+};
+
+try {
+  const [, response] = await Promise.all([init(), fetch('./config.json')]);
+  if (!response.ok) throw new Error('Could not load configuration.');
+  load(await response.json());
+} catch (error) {
+  $('status').textContent = String(error.message ?? error);
+}

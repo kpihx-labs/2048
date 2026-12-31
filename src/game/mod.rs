@@ -1,4 +1,9 @@
+pub(crate) mod core;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod display;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod layout;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod logic;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod ui;

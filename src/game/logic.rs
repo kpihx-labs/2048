@@ -1,4 +1,4 @@
-use rand::Rng;
+use super::core::{self, Direction};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct GameSnapshot {
@@ -65,137 +65,46 @@ impl GameLogic {
     }
 
     pub fn add_random_tile(&mut self) {
-        let mut empty_cells = Vec::new();
-        for r in 0..4 {
-            for c in 0..4 {
-                if self.board[r][c] == 0 {
-                    empty_cells.push((r, c));
-                }
-            }
-        }
-
-        if let Some(&(r, c)) = empty_cells.get(rand::thread_rng().gen_range(0..empty_cells.len())) {
-            self.board[r][c] = if rand::thread_rng().gen_bool(0.9) {
-                2
-            } else {
-                4
-            };
+        let board = self.board.as_flattened_mut();
+        if let Some((index, tile)) = core::spawn(board) {
+            board[index] = tile.into();
         }
     }
 
     pub fn move_left(&mut self) -> bool {
-        let before = self.snapshot();
-        let moved = self.slide_left();
-        self.commit_move(before, moved)
+        self.slide(Direction::Left)
     }
 
     pub fn move_right(&mut self) -> bool {
-        let before = self.snapshot();
-        for r in 0..4 {
-            self.board[r].reverse();
-        }
-        let moved = self.slide_left();
-        for r in 0..4 {
-            self.board[r].reverse();
-        }
-        self.commit_move(before, moved)
-    }
-
-    fn transpose(&mut self) {
-        for r in 0..4 {
-            for c in r..4 {
-                let temp = self.board[r][c];
-                self.board[r][c] = self.board[c][r];
-                self.board[c][r] = temp;
-            }
-        }
+        self.slide(Direction::Right)
     }
 
     pub fn move_up(&mut self) -> bool {
-        let before = self.snapshot();
-        self.transpose();
-        let moved = self.slide_left();
-        self.transpose();
-        self.commit_move(before, moved)
+        self.slide(Direction::Up)
     }
 
     pub fn move_down(&mut self) -> bool {
+        self.slide(Direction::Down)
+    }
+
+    fn slide(&mut self, direction: Direction) -> bool {
         let before = self.snapshot();
-        self.transpose();
-        for r in 0..4 {
-            self.board[r].reverse();
+        let board = self.board.as_flattened_mut();
+        let mut tiles = std::array::from_fn::<_, 16, _>(|index| u32::from(board[index]));
+        let Some(result) = core::slide(&mut tiles, 4, direction, u16::MAX.into()) else {
+            return false;
+        };
+        for (tile, value) in board.iter_mut().zip(tiles) {
+            *tile = value as u16;
         }
-        let moved = self.slide_left();
-        for r in 0..4 {
-            self.board[r].reverse();
-        }
-        self.transpose();
-        self.commit_move(before, moved)
-    }
-
-    fn commit_move(&mut self, before: GameSnapshot, moved: bool) -> bool {
-        if moved {
-            self.history.push(before);
-        }
-        moved
-    }
-
-    fn slide_left(&mut self) -> bool {
-        let mut moved = false;
-        for i in 0..4 {
-            let row = self.board[i];
-            let row_without_zeros: Vec<u16> = row.iter().filter(|&&c| c != 0).cloned().collect();
-            let mut merged_row: Vec<u16> = Vec::new();
-            let mut skip = false;
-
-            for j in 0..row_without_zeros.len() {
-                if skip {
-                    skip = false;
-                    continue;
-                }
-                if j < row_without_zeros.len() - 1
-                    && row_without_zeros[j] == row_without_zeros[j + 1]
-                {
-                    let new_tile = row_without_zeros[j] * 2;
-                    merged_row.push(new_tile);
-                    self.score += new_tile as u32;
-                    if new_tile == 2048 {
-                        self.won = true;
-                    }
-                    skip = true;
-                } else {
-                    merged_row.push(row_without_zeros[j]);
-                }
-            }
-
-            let mut new_row = [0; 4];
-            for (idx, &val) in merged_row.iter().enumerate() {
-                new_row[idx] = val;
-            }
-
-            if self.board[i] != new_row {
-                moved = true;
-                self.board[i] = new_row;
-            }
-        }
-        moved
+        self.score = self.score.saturating_add(result.points as u32);
+        self.won |= result.largest_merge >= 2048;
+        self.history.push(before);
+        true
     }
 
     pub fn can_move(&self) -> bool {
-        for r in 0..4 {
-            for c in 0..4 {
-                if self.board[r][c] == 0 {
-                    return true;
-                }
-                if c < 3 && self.board[r][c] == self.board[r][c + 1] {
-                    return true;
-                }
-                if r < 3 && self.board[r][c] == self.board[r + 1][c] {
-                    return true;
-                }
-            }
-        }
-        false
+        core::can_move(self.board.as_flattened(), 4, 16384)
     }
 }
 

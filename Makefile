@@ -1,7 +1,7 @@
 SHELL := /bin/zsh
 .DEFAULT_GOAL := help
 
-.PHONY: help fmt fmt-check lint test build smoke check install uninstall push tag push-tags release status log
+.PHONY: web serve native-check web-lint help fmt fmt-check lint test build smoke check install uninstall push tag push-tags release status log
 
 help:  ## Show available targets
 	@perl -ne 'print "  $$1\t$$2\n" if /^([a-zA-Z0-9_-]+):.*?##\s*(.*)$$/' $(MAKEFILE_LIST)
@@ -15,6 +15,9 @@ fmt-check:  ## Verify Rust formatting
 lint:  ## Run Clippy with warnings denied
 	cargo clippy --all-targets --all-features -- -D warnings
 
+web-lint:
+	cargo clippy --locked --target wasm32-unknown-unknown --lib -- -D warnings
+
 test:  ## Run all unit, integration, and documentation tests
 	cargo test --all-targets --all-features
 
@@ -25,17 +28,25 @@ smoke:  ## Verify non-interactive CLI entry points
 	cargo run --locked -- --help
 	cargo run --locked -- --version
 
-check: fmt-check lint test build smoke  ## Run the complete project quality gate
+native-check: fmt-check lint test build smoke
 
-install: check  ## Install the native 2048 binary through Cargo
+check: native-check web-lint web  ## Run the native and Web quality gates
+
+web:  ## Build the static Rust/WASM browser game
+	./scripts/build-web.sh
+
+serve: web  ## Serve 2048 on loopback at an available port
+	exec python3 scripts/serve-web.py $(WEB_ARGS)
+
+install: native-check  ## Install the native 2048 binary through Cargo
 	cargo install --path . --force --locked
 
 uninstall:  ## Remove the Cargo-installed binary
 	cargo uninstall terminal-2048
 
-push:  ## Push the current branch to GitHub and GitLab
+push:  ## Push the current branch to GitLab first, then GitHub
 	@branch="$$(git branch --show-current)"; \
-	for remote in github gitlab; do git push "$$remote" "$$branch"; done
+	git push gitlab "$$branch" && git push github "$$branch"
 
 tag: check  ## Create the annotated tag matching Cargo.toml
 	@version="$$(perl -ne 'print $$1 if /^version = "([^"]+)"/' Cargo.toml)"; \

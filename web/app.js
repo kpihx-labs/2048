@@ -1,3 +1,4 @@
+import {showPiDialog} from "./pi-shell.js";
 import { gamepad, keyboard, section, select, slider, title, toggle, transfer } from './settings.js';
 import { themeControl } from './theme.js';
 import init, { WebGame } from './engine.js';
@@ -407,7 +408,7 @@ $('settings').onclick = () => {
   const candidate = structuredClone(config);
   candidate.appearance.theme = shell.get();
   showSettings(candidate);
-  dialog.showModal();
+  void showPiDialog(dialog, "shape:merge");
 };
 $('apply').onclick = () => {
   try {

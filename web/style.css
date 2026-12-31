@@ -1,17 +1,17 @@
 @font-face { font-family: Inter; src: url(inter.woff2) format("woff2"); font-weight: 100 900; font-display: swap }
-@font-face { font-family: JetBrains; src: url(jetbrains-mono.woff2) format("woff2"); font-weight: 100 800; font-display: swap }
+@font-face { font-family: "JetBrains Mono"; src: url(jetbrains-mono.woff2) format("woff2"); font-weight: 100 800; font-display: swap }
 :root {
   color-scheme: dark;
-  --shell: linear-gradient(128deg, #030304, #060607 42%, #0a0a0c 75%, #0e0e11); --ink: #ffffff; --muted: #dcdce4;
-  --surface: #151519; --surface-raised: #1e1e23; --line: #333239;
-  --accent: #d4a15e; --on-accent: #1e140a; --well: #09090c; --empty: #222226;
-  --sans: Inter, system-ui, sans-serif; --mono: JetBrains, monospace;
+  --shell: var(--k-bg-gradient); --ink: var(--k-text-primary); --muted: var(--k-text-secondary);
+  --surface: var(--k-bg-surface); --surface-raised: var(--k-bg-raised); --line: var(--k-border-strong);
+  --accent: var(--k-accent); --on-accent: #1e140a; --well: #09090c; --empty: #222226;
+  --sans: Inter, system-ui, sans-serif; --mono: var(--k-font-mono);
 }
 :root[data-theme="light"] {
   color-scheme: light;
-  --shell: linear-gradient(125deg, #f4f9fc, #e2eff7 40%, #cde1ee 74%, #bcd6e7); --ink: #050c12; --muted: #355064;
-  --surface: #e7f2f8; --surface-raised: #f0f7fb; --line: #a4bfce;
-  --accent: #1d6f96; --on-accent: #f4f9fc; --well: #c0d8e6; --empty: #d8e8f1;
+  --shell: var(--k-bg-gradient); --ink: var(--k-text-primary); --muted: var(--k-text-secondary);
+  --surface: var(--k-bg-surface); --surface-raised: var(--k-bg-raised); --line: var(--k-border-strong);
+  --accent: var(--k-accent); --on-accent: #f4f9fc; --well: #c0d8e6; --empty: #d8e8f1;
 }
 * { box-sizing: border-box }
 body { margin: 0; min-height: 100vh; color: var(--ink); background: var(--shell) fixed; font: 15px/1.5 var(--sans) }
@@ -22,7 +22,6 @@ button:disabled { opacity: .48; cursor: default }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 3px }
 [hidden] { display: none !important }
 .shell { width: min(924px, calc(100% - 40px)); margin-inline: auto }
-header { border-bottom: 1px solid var(--line); background: color-mix(in srgb,var(--surface) 44%,transparent) }
 .topbar, .toolbar, .brand, .actions, .card-foot, .dialog-head { display: flex; align-items: center }
 .topbar { min-height: 62px; justify-content: space-between }
 .toolbar, .actions { gap: 8px; flex-wrap: wrap }
@@ -30,7 +29,6 @@ header { border-bottom: 1px solid var(--line); background: color-mix(in srgb,var
 .brand svg, .icon svg { width: 21px; height: 21px }
 .accent { stroke: var(--accent) }
 .icon { width: 42px; padding: 0; display: grid; place-items: center; font-size: 24px }
-[data-theme=dark] .moon, [data-theme=light] .sun { display: none }
 main { padding-block: 34px 42px }
 .hero { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: 18px; margin-bottom: 20px }
 h1,h2,p,dl,dd { margin: 0 }

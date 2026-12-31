@@ -1,5 +1,10 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none" stroke="#f4eadb" stroke-width="4">
-  <style>@media(prefers-color-scheme:light){svg{stroke:#152a3a}.accent{stroke:#1d6f96}}</style>
-  <rect x="10" y="10" width="18" height="18" rx="3"/><rect x="36" y="10" width="18" height="18" rx="3"/>
-  <rect x="10" y="36" width="18" height="18" rx="3"/><rect class="accent" x="36" y="36" width="18" height="18" rx="3" stroke="#d4a15e"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+  <style>
+    :root { --logo-ink: #050c12; --logo-accent: #1d6f96; }
+    @media (prefers-color-scheme: dark) {
+      :root { --logo-ink: #ffffff; --logo-accent: #d4a15e; }
+    }
+  </style>
+  <path stroke="var(--logo-ink)" d="M8 8h20v20H8ZM36 8h20v20H36ZM8 36h20v20H8Z"/>
+  <path stroke="var(--logo-accent)" d="M36 36h20v20H36Zm5 10 4 4 6-8"/>
 </svg>

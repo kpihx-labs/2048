@@ -4,16 +4,16 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="dark light">
-  <meta name="description" content="Play 2048 with configurable rules, controls and records.">
+  <meta name="description" content="Play 2048 with a shared terminal and web backend.">
   <title>2048</title>
   <link rel="icon" type="image/svg+xml" href="favicon.svg">
   <script src="pi-theme.js"></script>
-  <link rel="stylesheet" href="tokens.css">
-  <link rel="stylesheet" href="primitives.css">
-  <link rel="stylesheet" href="style.css">
-  <link rel="stylesheet" id="pi-transition-style" href="pi-shell.css">
+  <link rel="stylesheet" href="tokens.css?v=20270102-5">
+  <link rel="stylesheet" href="primitives.css?v=20270102-5">
+  <link rel="stylesheet" href="style.css?v=20270102-5">
+  <link rel="stylesheet" id="pi-transition-style" href="pi-shell.css?v=20270102-5">
   <script type="module" src="pi-shell.js"></script>
-  <script type="module" src="app.js"></script>
+  <script type="module" src="app.js?v=20270102-6"></script>
 </head>
 <body>
   <canvas class="k-pi-canvas" aria-hidden="true" data-pi-default="shape:tiles" data-pi-cycle="shape:tiles,shape:merge,shape:digits,shape:pi"></canvas>
@@ -23,7 +23,6 @@
       <div class="toolbar">
         <button id="theme" type="button" class="k-icon-btn" aria-label="Switch theme"></button>
         <button type="button" class="k-icon-btn k-menu-toggle" aria-label="Menu" aria-expanded="false" aria-controls="k-drawer"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg></button>
-        <button id="settings" data-pi-nav type="button">Settings</button>
       </div>
     </div>
   </header>
@@ -39,7 +38,7 @@
     <div class="hero">
       <div>
         <h1>2048<span aria-hidden="true">.</span></h1>
-        <p>Slide and merge to reach <strong id="objective">2,048</strong>.</p>
+        <p>Slide and merge to reach <strong>2,048</strong>.</p>
       </div>
       <dl class="scores">
         <div><dt>Score</dt><dd id="score">0</dd></div>
@@ -52,8 +51,9 @@
         <p id="status" role="status">Loading game…</p>
         <div class="actions">
           <button id="restart" class="primary" type="button" disabled>New game</button>
+          <button id="resume" type="button">Resume</button>
+          <button id="save" type="button" disabled>Save</button>
           <button id="undo" type="button" disabled>Undo</button>
-          <button id="rescue" type="button" hidden>Clear smallest tile</button>
         </div>
       </section>
       <aside aria-label="Progress and controls">
@@ -61,7 +61,7 @@
           <h2>Target</h2>
           <p class="progress-label"><strong id="peak">0</strong><span> / <span id="target">2,048</span></span></p>
           <progress id="progress" max="1" value="0" aria-label="Progress toward target"></progress>
-          <div class="card-foot"><span id="grid-size">4 × 4 grid</span><span id="moves">0 moves</span></div>
+          <div class="card-foot"><span>4 × 4 grid</span><span id="moves">0 moves</span></div>
         </section>
         <section class="card">
           <h2>Controls</h2>
@@ -71,28 +71,41 @@
             <button type="button" data-direction="down" aria-label="Move down">↓</button>
             <button type="button" data-direction="right" aria-label="Move right">→</button>
           </div>
-          <p class="bindings" id="bindings"></p>
+          <p class="bindings">Arrow keys or W/A/D to move. Backspace to undo. s save · p resume · l score · r restart · q quit.</p>
         </section>
         <section class="card">
-          <h2>Records</h2>
-          <dl class="records">
-            <div><dt>Highest tile</dt><dd id="best-tile">–</dd></div>
-            <div><dt>Fewest moves to target</dt><dd id="best-moves">–</dd></div>
-            <div><dt>Fastest to target</dt><dd id="best-time">–</dd></div>
-          </dl>
+          <h2>Leaderboard</h2>
+          <ol id="leaderboard" class="records"></ol>
           <p id="storage-status" class="bindings" role="status"></p>
         </section>
       </aside>
     </div>
   </main>
-  <dialog id="dialog" aria-labelledby="dialog-title">
+  <dialog id="name-dialog" aria-labelledby="name-title">
     <form method="dialog" class="dialog-head">
-      <h2 id="dialog-title">Settings</h2><button class="icon" aria-label="Close settings">×</button>
+      <h2 id="name-title">Player name</h2><button class="icon" aria-label="Close">×</button>
     </form>
-    <div id="settings-fields" class="setting-fields"></div>
-    <p id="settings-status" role="status"></p>
-    <button id="apply" class="primary" type="button">Apply settings</button>
-    <div id="settings-transfer"></div>
+    <p id="name-hint" class="bindings"></p>
+    <input id="name-input" type="text" maxlength="24" autocomplete="nickname" placeholder="Anonyme">
+    <div class="actions">
+      <button id="name-cancel" type="button">Cancel</button>
+      <button id="name-confirm" class="primary" type="button">Continue</button>
+    </div>
+  </dialog>
+  <dialog id="parties-dialog" aria-labelledby="parties-title">
+    <form method="dialog" class="dialog-head">
+      <h2 id="parties-title">Saved parties</h2><button class="icon" aria-label="Close">×</button>
+    </form>
+    <ol id="parties-list" class="records"></ol>
+    <button id="parties-close" class="primary" type="button">Close</button>
+  </dialog>
+  <dialog id="board-dialog" aria-labelledby="board-title">
+    <form method="dialog" class="dialog-head">
+      <h2 id="board-title">Party board</h2><button class="icon" aria-label="Close">×</button>
+    </form>
+    <div id="board-view" class="board" role="table" aria-label="Saved board"></div>
+    <p id="board-meta" class="bindings"></p>
+    <button id="board-close" class="primary" type="button">Close</button>
   </dialog>
 </body>
 </html>

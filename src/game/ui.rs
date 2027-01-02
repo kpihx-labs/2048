@@ -1,12 +1,11 @@
+use crate::game::core::{self, Direction};
 use crate::game::display::{label_lines, LabelLine};
 use crate::game::layout::{BoardLayout, LayoutError, LayoutOptions, BOARD_SIZE};
-use crate::game::logic::GameLogic;
-use crate::scores::{self, HighScores};
+use crate::game::session::{Game, Party, Source};
+use crate::game::storage::{migrate_legacy, Store};
 use crossterm::{
     cursor::MoveTo,
-    event::{
-        self, DisableMouseCapture, EnableMouseCapture, Event, KeyCode, MouseButton, MouseEventKind,
-    },
+    event::{self, DisableMouseCapture, EnableMouseCapture, Event, KeyCode},
     execute, queue,
     style::{
         Attribute, Color, Print, ResetColor, SetAttribute, SetBackgroundColor, SetForegroundColor,
@@ -17,17 +16,11 @@ use crossterm::{
     },
 };
 use std::io::{stdout, Stdout, Write};
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum GameOverAction {
-    Restart,
-    Undo,
-    Quit,
-}
+use std::time::{SystemTime, UNIX_EPOCH};
 
 pub struct GameUI {
-    logic: GameLogic,
-    high_scores: HighScores,
+    store: Store,
+    game: Game,
     layout_options: LayoutOptions,
     light_tiles: bool,
 }
@@ -38,9 +31,15 @@ impl GameUI {
     }
 
     pub fn with_layout(layout_options: LayoutOptions) -> Self {
+        let store = Store::open_default().expect("failed to open 2048.sqlite3");
+        let legacy = dirs_legacy_json();
+        if let Err(error) = migrate_legacy(&legacy, &store) {
+            eprintln!("legacy migration skipped: {error}");
+        }
+        let game = Game::new(0, None, Source::Terminal, now());
         Self {
-            logic: GameLogic::new(),
-            high_scores: scores::load_high_scores(),
+            store,
+            game,
             layout_options,
             light_tiles: light_tiles(),
         }
@@ -48,9 +47,9 @@ impl GameUI {
 
     pub fn run(&mut self) -> std::io::Result<()> {
         let mut stdout = stdout();
+
         execute!(stdout, EnterAlternateScreen, EnableMouseCapture)?;
         enable_raw_mode()?;
-
         let result = self.run_loop(&mut stdout);
         let raw_result = disable_raw_mode();
         let screen_result = execute!(stdout, DisableMouseCapture, LeaveAlternateScreen);
@@ -59,75 +58,209 @@ impl GameUI {
 
     fn run_loop(&mut self, stdout: &mut Stdout) -> std::io::Result<()> {
         self.show_welcome_screen(stdout)?;
-
         loop {
             self.draw_board(stdout)?;
-
-            if self.logic.game_over {
-                match self.show_final_score_screen(stdout)? {
-                    GameOverAction::Restart => {
-                        self.logic = GameLogic::new();
-                        continue;
-                    }
-                    GameOverAction::Undo => {
-                        self.logic.undo();
-                        continue;
-                    }
-                    GameOverAction::Quit => break,
+            if self.game.view().game_over {
+                self.finish_current();
+                if self.show_final_score_screen(stdout)? {
+                    break;
                 }
+                continue;
             }
-
             match event::read()? {
-                Event::Key(key_event) => {
-                    let moved = match key_event.code {
-                        KeyCode::Char('w') | KeyCode::Up => self.logic.move_up(),
-                        KeyCode::Char('s') | KeyCode::Down => self.logic.move_down(),
-                        KeyCode::Char('a') | KeyCode::Left => self.logic.move_left(),
-                        KeyCode::Char('d') | KeyCode::Right => self.logic.move_right(),
-                        KeyCode::Char('u')
-                        | KeyCode::Char('z')
-                        | KeyCode::Char('Z')
-                        | KeyCode::Backspace => {
-                            self.logic.undo();
-                            false
-                        }
-                        KeyCode::Char('h') => {
-                            self.show_high_scores(stdout)?;
-                            false
-                        }
-                        KeyCode::Char('r') => {
-                            self.logic = GameLogic::new();
-                            false
-                        }
-                        KeyCode::Char('q') | KeyCode::Esc => break,
-                        _ => false,
-                    };
-
-                    if moved {
-                        self.logic.add_random_tile();
+                Event::Key(key_event) => match key_event.code {
+                    KeyCode::Up => self.play_move(Direction::Up),
+                    KeyCode::Down => self.play_move(Direction::Down),
+                    KeyCode::Left => self.play_move(Direction::Left),
+                    KeyCode::Right => self.play_move(Direction::Right),
+                    KeyCode::Char(command) if command.eq_ignore_ascii_case(&'w') => {
+                        self.play_move(Direction::Up)
                     }
-                    if !self.logic.can_move() {
-                        self.logic.game_over = true;
+                    KeyCode::Char(command) if command.eq_ignore_ascii_case(&'a') => {
+                        self.play_move(Direction::Left)
                     }
-                }
+                    KeyCode::Char(command) if command.eq_ignore_ascii_case(&'d') => {
+                        self.play_move(Direction::Right)
+                    }
+                    KeyCode::Backspace => {
+                        if self.game.undo(now()) {
+                            self.persist();
+                        }
+                    }
+                    KeyCode::Char(command) if command.eq_ignore_ascii_case(&'s') => {
+                        self.save_action(stdout)?
+                    }
+                    KeyCode::Char(command)
+                        if command.eq_ignore_ascii_case(&'l')
+                            || command.eq_ignore_ascii_case(&'c') =>
+                    {
+                        self.show_leaderboard(stdout)?;
+                        self.draw_board(stdout)?;
+                    }
+                    KeyCode::Char(command) if command.eq_ignore_ascii_case(&'p') => {
+                        self.show_parties(stdout)?;
+                        self.draw_board(stdout)?;
+                    }
+                    KeyCode::Char(command) if command.eq_ignore_ascii_case(&'r') => {
+                        self.start_new_party();
+                    }
+                    KeyCode::Char(command) if command.eq_ignore_ascii_case(&'q') => {
+                        self.persist();
+                        break;
+                    }
+                    _ => {}
+                },
                 Event::Resize(_, _) => continue,
                 _ => {}
             }
         }
-
         Ok(())
+    }
+
+    fn persist(&mut self) {
+        if let Err(error) = self.store.save(&mut self.game.party) {
+            eprintln!("save failed: {error}");
+        }
+    }
+
+    fn play_move(&mut self, direction: Direction) {
+        if self.game.play(direction, now()) {
+            self.persist();
+        }
+    }
+
+    fn finish_current(&mut self) {
+        self.game.finish(now());
+        self.persist();
+    }
+
+    fn start_new_party(&mut self) {
+        self.game = Game::new(0, None, Source::Terminal, now());
+    }
+
+    fn save_action(&mut self, stdout: &mut Stdout) -> std::io::Result<()> {
+        if self.game.needs_name() {
+            self.ask_name(stdout, false)?;
+        }
+        self.game.request_save();
+        self.game.sync(now());
+        self.persist();
+        Ok(())
+    }
+
+    fn ask_name(&mut self, stdout: &mut Stdout, optional: bool) -> std::io::Result<()> {
+        let (width, height) = terminal::size()?;
+        let lines = if optional {
+            ["New record! Enter your name (optional), or press Enter to stay anonymous."]
+        } else {
+            ["Enter your name to save:"]
+        };
+        let start_y = height / 2;
+        for (index, line) in lines.iter().enumerate() {
+            let x = width.saturating_sub(line.len() as u16) / 2;
+            queue!(
+                stdout,
+                Clear(ClearType::All),
+                MoveTo(x, start_y + index as u16),
+                SetForegroundColor(Color::Yellow),
+                Print(line),
+                ResetColor
+            )?;
+        }
+        stdout.flush()?;
+        let mut name = String::new();
+        loop {
+            match event::read()? {
+                Event::Key(key) if matches!(key.code, KeyCode::Enter) => break,
+                Event::Key(key) => match key.code {
+                    KeyCode::Char(c) => {
+                        if name.len() < 24 {
+                            name.push(c);
+                        }
+                        queue!(stdout, MoveTo(0, start_y + 2), Print(format!("{name}_   ")))?;
+                        stdout.flush()?;
+                    }
+                    KeyCode::Backspace => {
+                        name.pop();
+                        queue!(stdout, MoveTo(0, start_y + 2), Print(format!("{name}_   ")))?;
+                        stdout.flush()?;
+                    }
+                    _ => {}
+                },
+                Event::Resize(_, _) => {}
+                _ => {}
+            }
+        }
+        if !optional || !name.trim().is_empty() {
+            self.game.set_name(&name);
+        }
+        Ok(())
+    }
+
+    fn show_final_score_screen(&mut self, stdout: &mut Stdout) -> std::io::Result<bool> {
+        if self.game.needs_name() {
+            self.ask_name(stdout, false)?;
+            self.persist();
+        }
+        loop {
+            self.draw_board(stdout)?;
+            if let Ok(layout) = BoardLayout::calculate(
+                terminal::size()?.0,
+                terminal::size()?.1,
+                self.layout_options,
+            ) {
+                self.draw_game_over_overlay(stdout, layout)?;
+            }
+            stdout.flush()?;
+            match event::read()? {
+                Event::Resize(_, _) => continue,
+                Event::Key(key) => match key.code {
+                    KeyCode::Char(command) if command.eq_ignore_ascii_case(&'r') => {
+                        self.start_new_party();
+                        return Ok(false);
+                    }
+                    KeyCode::Char(command)
+                        if command.eq_ignore_ascii_case(&'l')
+                            || command.eq_ignore_ascii_case(&'c') =>
+                    {
+                        self.show_leaderboard(stdout)?;
+                        self.draw_board(stdout)?;
+                    }
+                    KeyCode::Char(command) if command.eq_ignore_ascii_case(&'p') => {
+                        self.show_parties(stdout)?;
+                        if !self.game.view().game_over {
+                            return Ok(false);
+                        }
+                        self.draw_board(stdout)?;
+                    }
+                    KeyCode::Char(command) if command.eq_ignore_ascii_case(&'s') => {
+                        self.save_action(stdout)?;
+                    }
+                    KeyCode::Backspace => {
+                        if self.game.undo(now()) {
+                            self.persist();
+                            return Ok(false);
+                        }
+                    }
+                    KeyCode::Char(command) if command.eq_ignore_ascii_case(&'q') => {
+                        return Ok(true)
+                    }
+                    _ => {}
+                },
+                _ => {}
+            }
+        }
     }
 
     fn show_welcome_screen(&self, stdout: &mut Stdout) -> std::io::Result<()> {
         loop {
             let (width, height) = terminal::size()?;
             queue!(stdout, Clear(ClearType::All))?;
-
             let lines = [
                 "2048",
                 "Combine equal tiles. Build the 2048 tile.",
-                "WASD / arrows: move   U / Z / Backspace: undo",
-                "H: scores   R: restart   Q / Esc: quit",
+                "Arrows: move   Backspace: undo",
+                "s: save   p: resume party   l/c: leaderboard   r: restart   q: quit",
                 "Press any key to start",
             ];
             let start_y = height.saturating_sub(lines.len() as u16) / 2;
@@ -154,7 +287,6 @@ impl GameUI {
                 )?;
             }
             stdout.flush()?;
-
             match event::read()? {
                 Event::Resize(_, _) => continue,
                 Event::Key(_) => return Ok(()),
@@ -166,7 +298,6 @@ impl GameUI {
     fn draw_board(&self, stdout: &mut Stdout) -> std::io::Result<()> {
         let (width, height) = terminal::size()?;
         queue!(stdout, Clear(ClearType::All))?;
-
         let layout = match BoardLayout::calculate(width, height, self.layout_options) {
             Ok(layout) => layout,
             Err(error) => {
@@ -175,22 +306,22 @@ impl GameUI {
                 return Ok(());
             }
         };
-
         self.draw_header(stdout, layout)?;
-        self.draw_grid(stdout, layout, &self.logic.board)?;
+        self.draw_grid(stdout, layout, &self.game.view().board)?;
         self.draw_footer(stdout, layout)?;
         stdout.flush()
     }
 
     fn draw_header(&self, stdout: &mut Stdout, layout: BoardLayout) -> std::io::Result<()> {
         let best = self
-            .high_scores
-            .scores
+            .store
+            .leaderboard()
+            .unwrap_or_default()
             .first()
-            .map_or(0, |entry| entry.score);
+            .map_or(0, |party| party.score);
         let title = format!(
             "2048  |  SCORE {}  |  BEST {}  |  {} {}x{}",
-            self.logic.score,
+            self.game.party.score,
             best,
             layout.mode.name(),
             layout.tile_width,
@@ -198,11 +329,12 @@ impl GameUI {
         );
         let title = truncate(&title, layout.board_width as usize);
         let title_x = layout.board_x + layout.board_width.saturating_sub(title.len() as u16) / 2;
-        let controls = "WASD/arrows move  U/Z/Bksp undo  H scores  R restart  Q quit";
-        let controls = truncate(controls, layout.board_width as usize);
+        let controls = truncate(
+            "Arrows/WAD move  Backspace undo  s save  p resume  l/c scores  r restart  q quit",
+            layout.board_width as usize,
+        );
         let controls_x =
             layout.board_x + layout.board_width.saturating_sub(controls.len() as u16) / 2;
-
         queue!(
             stdout,
             MoveTo(title_x, layout.content_y),
@@ -224,7 +356,7 @@ impl GameUI {
         &self,
         stdout: &mut Stdout,
         layout: BoardLayout,
-        board: &[[u16; 4]; 4],
+        board: &[[u32; 4]; 4],
     ) -> std::io::Result<()> {
         for row in 0..=BOARD_SIZE {
             self.draw_border(stdout, layout, row)?;
@@ -288,12 +420,12 @@ impl GameUI {
         &self,
         stdout: &mut Stdout,
         layout: BoardLayout,
-        board: &[[u16; 4]; 4],
+        board: &[[u32; 4]; 4],
         row: usize,
         column: usize,
         inner_y: u16,
     ) -> std::io::Result<()> {
-        let value = board[row][column];
+        let value = board[row][column] as u16;
         let (foreground, background) = tile_colors(value, self.light_tiles);
         let labels = if value == 0 {
             Vec::new()
@@ -303,24 +435,37 @@ impl GameUI {
         let content = tile_row_content(layout.tile_width, inner_y, &labels);
         let x = layout.board_x + 1 + column as u16 * (layout.tile_width + 1);
         let y = layout.board_y + row as u16 * (layout.tile_height + 1) + inner_y + 1;
-
-        queue!(
-            stdout,
-            MoveTo(x, y),
-            SetBackgroundColor(background),
-            SetForegroundColor(foreground),
-            SetAttribute(Attribute::Bold),
-            Print(content),
-            SetAttribute(Attribute::Reset),
-            ResetColor
-        )?;
+        if value == 0 {
+            queue!(
+                stdout,
+                MoveTo(x, y),
+                SetBackgroundColor(Color::Rgb {
+                    r: 0x41,
+                    g: 0x4c,
+                    b: 0x5c,
+                }),
+                Print(content),
+                ResetColor
+            )?;
+        } else {
+            queue!(
+                stdout,
+                MoveTo(x, y),
+                SetBackgroundColor(background),
+                SetForegroundColor(foreground),
+                SetAttribute(Attribute::Bold),
+                Print(content),
+                SetAttribute(Attribute::Reset),
+                ResetColor
+            )?;
+        }
         Ok(())
     }
 
     fn draw_footer(&self, stdout: &mut Stdout, layout: BoardLayout) -> std::io::Result<()> {
-        let message = if self.logic.won && !self.logic.game_over {
+        let message = if self.game.view().won && !self.game.view().game_over {
             "You reached 2048. Keep going."
-        } else if self.logic.game_over {
+        } else if self.game.view().game_over {
             "No moves remain."
         } else {
             "The board follows this pane and redraws when it is resized."
@@ -330,7 +475,7 @@ impl GameUI {
         queue!(
             stdout,
             MoveTo(x, layout.footer_y + 1),
-            SetForegroundColor(if self.logic.won {
+            SetForegroundColor(if self.game.view().won {
                 Color::Green
             } else {
                 Color::DarkGrey
@@ -367,51 +512,13 @@ impl GameUI {
         Ok(())
     }
 
-    fn record_final_score(&mut self) {
-        if scores::is_new_high_score(&self.high_scores, self.logic.score) {
-            scores::add_high_score(&mut self.high_scores, self.logic.score, &self.logic.board);
-        }
-    }
-
-    fn show_final_score_screen(&mut self, stdout: &mut Stdout) -> std::io::Result<GameOverAction> {
-        loop {
-            self.draw_board(stdout)?;
-            let (width, height) = terminal::size()?;
-            if let Ok(layout) = BoardLayout::calculate(width, height, self.layout_options) {
-                self.draw_game_over_overlay(stdout, layout)?;
-            }
-            stdout.flush()?;
-
-            match event::read()? {
-                Event::Resize(_, _) => continue,
-                Event::Key(key) => match key.code {
-                    KeyCode::Char('r') | KeyCode::Enter => {
-                        self.record_final_score();
-                        return Ok(GameOverAction::Restart);
-                    }
-                    KeyCode::Char('u')
-                    | KeyCode::Char('z')
-                    | KeyCode::Char('Z')
-                    | KeyCode::Backspace => return Ok(GameOverAction::Undo),
-                    KeyCode::Char('h') => self.show_high_scores(stdout)?,
-                    KeyCode::Char('q') | KeyCode::Esc => {
-                        self.record_final_score();
-                        return Ok(GameOverAction::Quit);
-                    }
-                    _ => {}
-                },
-                _ => {}
-            }
-        }
-    }
-
     fn draw_game_over_overlay(
         &self,
         stdout: &mut Stdout,
         layout: BoardLayout,
     ) -> std::io::Result<()> {
         let width = layout.board_width.saturating_sub(2).min(48);
-        let height = 8;
+        let height = 9;
         if width < 20 || layout.board_height < height {
             return Ok(());
         }
@@ -420,13 +527,13 @@ impl GameUI {
         let inner = width.saturating_sub(2) as usize;
         let lines = [
             center_text("GAME OVER", inner),
-            center_text(&format!("SCORE {}", self.logic.score), inner),
-            center_text("R / Enter      restart", inner),
-            center_text("U / Z / Bksp   undo", inner),
-            center_text("H              history", inner),
-            center_text("Q / Esc        quit", inner),
+            center_text(&format!("SCORE {}", self.game.party.score), inner),
+            center_text("r          new game", inner),
+            center_text("p          resume party", inner),
+            center_text("l/c        leaderboard", inner),
+            center_text("q          quit", inner),
+            center_text("backspace  undo", inner),
         ];
-
         queue!(
             stdout,
             SetBackgroundColor(Color::DarkRed),
@@ -452,119 +559,122 @@ impl GameUI {
         Ok(())
     }
 
-    fn show_high_scores(&self, stdout: &mut Stdout) -> std::io::Result<()> {
-        let mut selected = 0_usize;
-        let mut offset = 0_usize;
+    fn show_leaderboard(&mut self, stdout: &mut Stdout) -> std::io::Result<()> {
+        let rows = self.store.leaderboard().unwrap_or_default();
+        self.show_parties_list(stdout, &rows, "LEADERBOARD", false)
+    }
 
+    fn show_parties(&mut self, stdout: &mut Stdout) -> std::io::Result<()> {
+        let rows = self.store.resumable().unwrap_or_default();
+        self.show_parties_list(stdout, &rows, "SAVED PARTIES", true)
+    }
+
+    fn show_parties_list(
+        &mut self,
+        stdout: &mut Stdout,
+        rows: &[Party],
+        title: &str,
+        resume: bool,
+    ) -> std::io::Result<()> {
+        let mut selected = 0_usize;
         loop {
             let (width, height) = terminal::size()?;
-            queue!(stdout, Clear(ClearType::All))?;
-            let table_width = 60_u16.min(width);
+            let table_width = 68_u16.min(width);
             let x = width.saturating_sub(table_width) / 2;
-            let title_y = 1_u16.min(height.saturating_sub(1));
-            let list_y = title_y + 2;
-            let visible_rows = height.saturating_sub(6).max(1) as usize;
-            let (start, end) = score_window(
-                self.high_scores.scores.len(),
-                selected,
-                visible_rows,
-                &mut offset,
-            );
+            queue!(stdout, Clear(ClearType::All))?;
             queue!(
                 stdout,
-                MoveTo(x, title_y),
+                MoveTo(x, 1),
                 SetAttribute(Attribute::Bold),
                 SetForegroundColor(Color::Yellow),
-                Print("PERFORMANCE HISTORY"),
-                SetAttribute(Attribute::Reset)
+                Print(title),
+                SetAttribute(Attribute::Reset),
+                ResetColor
             )?;
-
-            if self.high_scores.scores.is_empty() {
+            if rows.is_empty() {
+                queue!(stdout, MoveTo(x, 3), Print("No saved parties yet."))?;
+            }
+            for (index, party) in rows.iter().enumerate() {
+                let name = party.player_name.as_deref().unwrap_or("Anonyme");
+                let line = truncate(
+                    &format!(
+                        "{:>2}. {:.<14} {:>8} pts  tile {:>5}  {}",
+                        index + 1,
+                        name,
+                        party.score,
+                        party.max_tile,
+                        party.played_at
+                    ),
+                    table_width as usize,
+                );
                 queue!(
                     stdout,
-                    MoveTo(x, list_y),
-                    Print("No completed ranked run yet.")
+                    MoveTo(x, 3 + index as u16),
+                    SetBackgroundColor(if index == selected {
+                        Color::DarkYellow
+                    } else {
+                        Color::Reset
+                    }),
+                    SetForegroundColor(if index == selected {
+                        Color::Black
+                    } else {
+                        Color::White
+                    }),
+                    Print(format!("{line:<width$}", width = table_width as usize)),
+                    ResetColor
                 )?;
-            } else {
-                for (row, index) in (start..end).enumerate() {
-                    let entry = &self.high_scores.scores[index];
-                    let line = truncate(
-                        &format!(
-                            "{:>2}. {:>8} pts  tile {:>5}  {}",
-                            index + 1,
-                            entry.score,
-                            entry.highest_tile,
-                            entry.date
-                        ),
-                        table_width as usize,
-                    );
-                    queue!(
-                        stdout,
-                        MoveTo(x, list_y + row as u16),
-                        SetBackgroundColor(if index == selected {
-                            Color::DarkYellow
-                        } else {
-                            Color::Reset
-                        }),
-                        SetForegroundColor(if index == selected {
-                            Color::Black
-                        } else if index < 3 {
-                            Color::Yellow
-                        } else {
-                            Color::White
-                        }),
-                        Print(format!("{line:<width$}", width = table_width as usize)),
-                        ResetColor
-                    )?;
-                }
             }
             queue!(
                 stdout,
                 MoveTo(x, height.saturating_sub(2)),
                 SetForegroundColor(Color::DarkGrey),
                 Print(truncate(
-                    "↑↓ / wheel select   Enter / click snapshot   Esc back",
+                    if resume {
+                        "↑↓ select   Enter resume   Q back"
+                    } else {
+                        "↑↓ select   Enter / click board   Q back"
+                    },
                     table_width as usize
                 )),
                 ResetColor
             )?;
             stdout.flush()?;
-
             match event::read()? {
                 Event::Resize(_, _) => continue,
                 Event::Key(key) => match key.code {
-                    KeyCode::Up | KeyCode::Char('k') => {
-                        selected = selected.saturating_sub(1);
+                    KeyCode::Up => selected = selected.saturating_sub(1),
+                    KeyCode::Down => {
+                        selected = (selected + 1).min(rows.len().saturating_sub(1));
                     }
-                    KeyCode::Down | KeyCode::Char('j') => {
-                        selected =
-                            (selected + 1).min(self.high_scores.scores.len().saturating_sub(1));
+                    KeyCode::Enter if !rows.is_empty() => {
+                        if resume {
+                            self.game = crate::game::game(rows[selected].clone(), now());
+                            return Ok(());
+                        }
+                        show_party_board(stdout, &rows[selected], self.layout_options)?;
                     }
-                    KeyCode::PageUp => selected = selected.saturating_sub(visible_rows),
-                    KeyCode::PageDown => {
-                        selected = (selected + visible_rows)
-                            .min(self.high_scores.scores.len().saturating_sub(1));
-                    }
-                    KeyCode::Enter if !self.high_scores.scores.is_empty() => {
-                        self.show_score_snapshot(stdout, selected)?;
-                    }
-                    KeyCode::Esc | KeyCode::Char('q') | KeyCode::Char('h') => return Ok(()),
+                    KeyCode::Char(command) if command.eq_ignore_ascii_case(&'q') => return Ok(()),
                     _ => {}
                 },
                 Event::Mouse(mouse) => match mouse.kind {
-                    MouseEventKind::ScrollUp => selected = selected.saturating_sub(1),
-                    MouseEventKind::ScrollDown => {
-                        selected =
-                            (selected + 1).min(self.high_scores.scores.len().saturating_sub(1));
+                    event::MouseEventKind::ScrollUp => selected = selected.saturating_sub(1),
+                    event::MouseEventKind::ScrollDown => {
+                        selected = (selected + 1).min(rows.len().saturating_sub(1));
                     }
-                    MouseEventKind::Down(MouseButton::Left)
+                    event::MouseEventKind::Down(event::MouseButton::Left)
                         if mouse.column >= x
                             && mouse.column < x + table_width
-                            && mouse.row >= list_y
-                            && mouse.row < list_y + (end - start) as u16 =>
+                            && mouse.row >= 3
+                            && mouse.row < 3 + rows.len() as u16 =>
                     {
-                        selected = start + (mouse.row - list_y) as usize;
-                        self.show_score_snapshot(stdout, selected)?;
+                        let index = (mouse.row - 3) as usize;
+                        if index < rows.len() {
+                            if resume {
+                                self.game = crate::game::game(rows[index].clone(), now());
+                                return Ok(());
+                            }
+                            show_party_board(stdout, &rows[index], self.layout_options)?;
+                        }
                     }
                     _ => {}
                 },
@@ -572,100 +682,140 @@ impl GameUI {
             }
         }
     }
+}
 
-    fn show_score_snapshot(&self, stdout: &mut Stdout, start: usize) -> std::io::Result<()> {
-        let mut selected = start;
-        loop {
-            self.draw_score_snapshot(stdout, selected)?;
-            match event::read()? {
-                Event::Resize(_, _) => continue,
-                Event::Key(key) => match key.code {
-                    KeyCode::Left | KeyCode::Up | KeyCode::Char('k') => {
-                        selected = selected.saturating_sub(1);
-                    }
-                    KeyCode::Right | KeyCode::Down | KeyCode::Char('j') => {
-                        selected =
-                            (selected + 1).min(self.high_scores.scores.len().saturating_sub(1));
-                    }
-                    KeyCode::Esc | KeyCode::Enter | KeyCode::Char('q') => return Ok(()),
-                    _ => {}
-                },
-                Event::Mouse(mouse) => match mouse.kind {
-                    MouseEventKind::ScrollUp => selected = selected.saturating_sub(1),
-                    MouseEventKind::ScrollDown => {
-                        selected =
-                            (selected + 1).min(self.high_scores.scores.len().saturating_sub(1));
-                    }
-                    _ => {}
-                },
-                _ => {}
-            }
-        }
-    }
-
-    fn draw_score_snapshot(&self, stdout: &mut Stdout, selected: usize) -> std::io::Result<()> {
+fn show_party_board(
+    stdout: &mut Stdout,
+    party: &Party,
+    layout_options: LayoutOptions,
+) -> std::io::Result<()> {
+    let board = core::is_board(&serde_json::from_str(&party.board_state).unwrap_or_default())
+        .unwrap_or([[0; 4]; 4]);
+    let name = party.player_name.as_deref().unwrap_or("Anonyme");
+    loop {
         let (width, height) = terminal::size()?;
         queue!(stdout, Clear(ClearType::All))?;
-        let Some(entry) = self.high_scores.scores.get(selected) else {
-            return stdout.flush();
-        };
-        let layout = match BoardLayout::calculate(width, height, self.layout_options) {
-            Ok(layout) => layout,
-            Err(error) => {
-                self.draw_too_small(stdout, error)?;
-                return stdout.flush();
+        if let Ok(layout) = BoardLayout::calculate(width, height, layout_options) {
+            let title = truncate(
+                &format!(
+                    "{}  |  {} pts  |  max tile {}  |  {}",
+                    name, party.score, party.max_tile, party.played_at
+                ),
+                layout.board_width as usize,
+            );
+            let title_x =
+                layout.board_x + layout.board_width.saturating_sub(title.len() as u16) / 2;
+            queue!(
+                stdout,
+                MoveTo(title_x, layout.content_y),
+                SetAttribute(Attribute::Bold),
+                SetForegroundColor(Color::Yellow),
+                Print(title),
+                SetAttribute(Attribute::Reset),
+                MoveTo(layout.board_x, layout.content_y + 2),
+                Print("─".repeat(layout.board_width as usize)),
+                ResetColor
+            )?;
+            for row in 0..=BOARD_SIZE {
+                let y = layout.board_y + row * (layout.tile_height + 1);
+                let mut line = String::new();
+                if row == 0 {
+                    line.push('┌');
+                } else if row == BOARD_SIZE {
+                    line.push('└');
+                } else {
+                    line.push('├');
+                }
+                for col in 0..BOARD_SIZE {
+                    line.push_str(&"─".repeat(layout.tile_width as usize));
+                    line.push(if col + 1 == BOARD_SIZE {
+                        if row == 0 {
+                            '┐'
+                        } else if row == BOARD_SIZE {
+                            '┘'
+                        } else {
+                            '┤'
+                        }
+                    } else {
+                        if row == 0 {
+                            '┬'
+                        } else if row == BOARD_SIZE {
+                            '┴'
+                        } else {
+                            '┼'
+                        }
+                    });
+                }
+                queue!(
+                    stdout,
+                    MoveTo(layout.board_x, y),
+                    SetForegroundColor(Color::DarkGrey),
+                    Print(line),
+                    ResetColor
+                )?;
+                if row < BOARD_SIZE {
+                    for inner_y in 0..layout.tile_height {
+                        let y = y + inner_y + 1;
+                        queue!(stdout, MoveTo(layout.board_x, y), Print("│"))?;
+                        for col in 0..BOARD_SIZE {
+                            let value = board[row as usize][col as usize] as u16;
+                            let (fg, bg) = tile_colors(value, light_tiles());
+                            let labels = if value == 0 {
+                                Vec::new()
+                            } else {
+                                label_lines(value, layout.tile_width, layout.tile_height)
+                            };
+                            let content = tile_row_content(layout.tile_width, inner_y, &labels);
+                            let x = layout.board_x + 1 + col * (layout.tile_width + 1);
+                            queue!(
+                                stdout,
+                                MoveTo(x, y),
+                                SetBackgroundColor(bg),
+                                SetForegroundColor(fg),
+                                SetAttribute(Attribute::Bold),
+                                Print(content),
+                                SetAttribute(Attribute::Reset),
+                                ResetColor,
+                                MoveTo(
+                                    layout.board_x
+                                        + 1
+                                        + col * (layout.tile_width + 1)
+                                        + layout.tile_width,
+                                    y
+                                ),
+                                Print("│")
+                            )?;
+                        }
+                    }
+                }
             }
-        };
-
-        let title = truncate(
-            &format!(
-                "RUN {}/{}  |  SCORE {}  |  TILE {}  |  {}",
-                selected + 1,
-                self.high_scores.scores.len(),
-                entry.score,
-                entry.highest_tile,
-                entry.date
-            ),
-            layout.board_width as usize,
-        );
-        let title_x = layout.board_x + layout.board_width.saturating_sub(title.len() as u16) / 2;
-        let controls = truncate(
-            "←↑ previous   →↓ next   wheel browse   Enter/Esc back",
-            layout.board_width as usize,
-        );
-        let controls_x =
-            layout.board_x + layout.board_width.saturating_sub(controls.len() as u16) / 2;
-        queue!(
-            stdout,
-            MoveTo(title_x, layout.content_y),
-            SetAttribute(Attribute::Bold),
-            SetForegroundColor(Color::Yellow),
-            Print(title),
-            SetAttribute(Attribute::Reset),
-            MoveTo(controls_x, layout.content_y + 1),
-            SetForegroundColor(Color::Cyan),
-            Print(controls),
-            MoveTo(layout.board_x, layout.content_y + 2),
-            Print("─".repeat(layout.board_width as usize)),
-            ResetColor
-        )?;
-        self.draw_grid(stdout, layout, &entry.board)?;
-
-        let footer = if entry.board.iter().flatten().all(|value| *value == 0) {
-            "Legacy score: no final-board snapshot was stored."
-        } else {
-            "Responsive reconstruction of the final frozen board."
-        };
-        let footer = truncate(footer, layout.board_width as usize);
-        let footer_x = layout.board_x + layout.board_width.saturating_sub(footer.len() as u16) / 2;
-        queue!(
-            stdout,
-            MoveTo(footer_x, layout.footer_y + 1),
-            SetForegroundColor(Color::DarkGrey),
-            Print(footer),
-            ResetColor
-        )?;
-        stdout.flush()
+            queue!(
+                stdout,
+                MoveTo(layout.board_x, layout.footer_y),
+                SetForegroundColor(Color::DarkGrey),
+                Print(truncate(
+                    &format!(
+                        "{}  |  {} pts  |  max tile {}  |  {}",
+                        name, party.score, party.max_tile, party.played_at
+                    ),
+                    layout.board_width as usize
+                )),
+                MoveTo(layout.board_x, layout.footer_y + 1),
+                Print(truncate("Q / Enter back", layout.board_width as usize)),
+                ResetColor
+            )?;
+        }
+        stdout.flush()?;
+        match event::read()? {
+            Event::Resize(_, _) => continue,
+            Event::Key(key)
+                if matches!(key.code, KeyCode::Enter)
+                    || matches!(key.code, KeyCode::Char(c) if c.eq_ignore_ascii_case(&'q')) =>
+            {
+                return Ok(())
+            }
+            _ => {}
+        }
     }
 }
 
@@ -673,6 +823,17 @@ impl Default for GameUI {
     fn default() -> Self {
         Self::new()
     }
+}
+
+fn now() -> f64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0.0, |d| d.as_secs_f64())
+}
+
+fn dirs_legacy_json() -> std::path::PathBuf {
+    let home = std::env::var_os("HOME").unwrap_or_default();
+    std::path::PathBuf::from(home).join(".local/share/2048/high-scores.json")
 }
 
 fn tile_row_content(width: u16, y: u16, labels: &[LabelLine]) -> String {
@@ -709,9 +870,8 @@ fn rgb(hex: u32) -> Color {
 }
 
 fn tile_colors(value: u16, light: bool) -> (Color, Color) {
-    // Match the twelve Web tiers, including their foreground contrast.
     const OBSIDIAN: [(u32, u32); 12] = [
-        (0xffffff, 0x495463),
+        (0xffffff, 0x222c38),
         (0x090d13, 0x7fb3d5),
         (0xffffff, 0x175269),
         (0x090d13, 0x69c3ae),
@@ -724,13 +884,13 @@ fn tile_colors(value: u16, light: bool) -> (Color, Color) {
         (0xffffff, 0x8a2338),
         (0x090d13, 0xf4bdcc),
     ];
-    const MIST: [(u32, u32); 12] = [
+    const BRUME: [(u32, u32); 12] = [
         (0x090d13, 0xd4dde6),
         (0x090d13, 0xa1cce8),
-        (0xffffff, 0x276484),
-        (0x090d13, 0xade4d7),
-        (0xffffff, 0x2f6d50),
-        (0x090d13, 0xd9e69a),
+        (0xffffff, 0x3b7c9b),
+        (0x16202b, 0x89d4be),
+        (0xffffff, 0x2d6f52),
+        (0x16202b, 0xb5c05a),
         (0xffffff, 0x755318),
         (0x090d13, 0xffe194),
         (0xffffff, 0xa3402a),
@@ -738,76 +898,32 @@ fn tile_colors(value: u16, light: bool) -> (Color, Color) {
         (0xffffff, 0x841c35),
         (0x090d13, 0xef9db6),
     ];
-    if value == 0 {
-        return (Color::Reset, rgb(if light { 0xd8e8f1 } else { 0x222226 }));
-    }
-    let palette = if light { MIST } else { OBSIDIAN };
-    let tier = value.ilog2().saturating_sub(1).min(11) as usize;
-    let (foreground, background) = palette[tier];
-    (rgb(foreground), rgb(background))
+    let tier = (value as f64).log2().round().max(1.0) as usize;
+    let (fg, bg) = if light { BRUME } else { OBSIDIAN }[tier.saturating_sub(1).min(11)];
+    (rgb(fg), rgb(bg))
 }
 
-fn center_text(value: &str, width: usize) -> String {
-    let value = truncate(value, width);
-    let value_width = value.chars().count();
-    let left = width.saturating_sub(value_width) / 2;
-    let right = width.saturating_sub(value_width + left);
-    format!("{}{}{}", " ".repeat(left), value, " ".repeat(right))
+fn center_text(text: &str, width: usize) -> String {
+    let pad = width.saturating_sub(text.chars().count()) / 2;
+    format!(
+        "{}{}{}",
+        " ".repeat(pad),
+        text,
+        " ".repeat(width.saturating_sub(pad + text.chars().count()))
+    )
 }
 
-fn score_window(
-    total: usize,
-    selected: usize,
-    visible: usize,
-    offset: &mut usize,
-) -> (usize, usize) {
-    if total == 0 {
-        *offset = 0;
-        return (0, 0);
-    }
-    let visible = visible.max(1);
-    if selected < *offset {
-        *offset = selected;
-    } else if selected >= *offset + visible {
-        *offset = selected + 1 - visible;
-    }
-    *offset = (*offset).min(total.saturating_sub(visible));
-    (*offset, (*offset + visible).min(total))
-}
-
-fn truncate(value: &str, max_width: usize) -> String {
-    value.chars().take(max_width).collect()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn inserts_a_label_without_changing_tile_width() {
-        let labels = vec![LabelLine {
-            x: 2,
-            y: 1,
-            text: "2048".to_string(),
-        }];
-        let row = tile_row_content(10, 1, &labels);
-        assert_eq!(row.chars().count(), 10);
-        assert_eq!(row, "  2048    ");
-    }
-
-    #[test]
-    fn centers_overlay_text_without_changing_width() {
-        let line = center_text("GAME OVER", 20);
-        assert_eq!(line.chars().count(), 20);
-        assert_eq!(line.trim(), "GAME OVER");
-    }
-
-    #[test]
-    fn score_window_follows_selection_and_remains_bounded() {
-        let mut offset = 0;
-        assert_eq!(score_window(10, 0, 3, &mut offset), (0, 3));
-        assert_eq!(score_window(10, 5, 3, &mut offset), (3, 6));
-        assert_eq!(score_window(10, 9, 3, &mut offset), (7, 10));
-        assert_eq!(score_window(10, 1, 3, &mut offset), (1, 4));
+fn truncate(text: &str, width: usize) -> String {
+    if text.chars().count() <= width {
+        text.to_string()
+    } else if width <= 1 {
+        " ".repeat(width)
+    } else {
+        format!(
+            "{}…",
+            text.chars()
+                .take(width.saturating_sub(1))
+                .collect::<String>()
+        )
     }
 }

@@ -2,13 +2,18 @@
 name = "terminal-2048"
 version = "1.2.0"
 edition = "2021"
-description = "A responsive, configurable 2048 game for the terminal"
+default-run = "2048"
+description = "A responsive 2048 game with a shared terminal and web backend"
 license = "GPL-3.0-or-later"
 repository = "https://github.com/kpihx-labs/2048"
 
 [[bin]]
 name = "2048"
 path = "src/main.rs"
+
+[[bin]]
+name = "storage-bridge"
+path = "src/storage_bridge.rs"
 
 [lib]
 crate-type = ["cdylib", "rlib"]
@@ -20,8 +25,8 @@ serde_json = "1.0"
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 crossterm = "0.27"
-chrono = { version = "0.4", features = ["serde"] }
-dirs = "5.0"
+chrono = "0.4"
+rusqlite = { version = "0.32", features = ["bundled"] }
 tui-big-text = "0.8.10"
 ratatui-core = "0.1.2"
 

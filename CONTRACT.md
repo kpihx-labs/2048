@@ -1,20 +1,53 @@
-# 2048 Contract
+# 2048 : contrat, règles et schéma
 
-## Purpose
+## RÈGLES
 
-`2048` is an interactive terminal game. It renders one 4x4 board, accepts keyboard moves, persists local high scores, and adapts its geometry to terminal resize events.
+- Grille 4x4 toujours ; cible 2048 ; annulation illimitée ; pas de mode ni de réglages.
+- Terminal et web partagent le même moteur Rust (`src/game/core.rs`, `src/game/session.rs`) et la même base SQLite.
+- Nom demandé à la première sauvegarde, gardé en session, réutilisé ensuite, redemandé après un restart complet.
+- Une partie n'est conservée qu'après une sauvegarde explicite, l'atteinte de 2048 ou un game over. Ensuite ses coups et annulations sont persistés.
+- La reprise permet de choisir toute partie conservée, y compris terminée ou anonyme.
+- Classement : top 10 des parties `finished`, `score` DESC ; rang, nom ou Anonyme, score, max_tile, played_at.
+- Clic sur une ligne du classement : afficher `board_state` de cette partie (grille en texte en terminal, grille visuelle dans le navigateur).
+- Le nom est demandé à la sauvegarde manuelle et à la fin d'une partie sans nom.
+- `board_state` : même format JSON `[[u32; 4]; 4]` pour parties en cours et terminées.
+
+## PARTIES
+
+Base unique : `$XDG_DATA_HOME/2048/2048.sqlite3` (par défaut `$HOME/.local/share/2048/2048.sqlite3`), créée automatiquement au premier lancement. Une seule table, aucune autre.
+
+| Colonne | Type | Contrainte | Sens |
+|---|---|---|---|
+| id | INTEGER | PRIMARY KEY | Identifiant de la partie |
+| player_name | TEXT | NULLABLE | Nom du joueur |
+| status | TEXT | in_progress\|finished | En cours ou terminée |
+| score | INTEGER | NOT NULL | Score courant ou final |
+| max_tile | INTEGER | NOT NULL | Plus haute tuile |
+| moves | INTEGER | NOT NULL | Nombre de coups |
+| duration_seconds | REAL | NOT NULL | Durée en secondes |
+| board_state | TEXT | JSON | État courant de la grille |
+| played_at | TEXT | NOT NULL | Date de la partie |
+| source | TEXT | terminal\|web | Origine : terminal ou web |
+| history | TEXT | JSON | États précédents pour l'annulation persistante |
+
+| id | player_name | status | score | max_tile | moves | duration_seconds | board_state | played_at | source |
+|---|---|---|---|---|---|---|---|---|---|
+| 1 | Ivann | in_progress | 204 | 32 | 87 | 95 | [[4,2,0,0],[0,2,4,0],[0,0,0,2],[0,0,0,0]] | 2027-01-01 | web |
+| 2 | Ivann | finished | 29736 | 2048 | 1204 | 342 | [[8,16,4,2],[2,64,8,4],[16,32,1024,2048],[2,8,4,2]] | 2026-11-05 | terminal |
 
 ## Command surface
 
 ```text
 2048 [OPTIONS]
+make web [PORT=0]
 ```
 
 | Option | Accepted values | Default | Contract |
 |---|---|---|---|
-| `--layout` | `auto`, `compact`, `balanced`, `large`, `manual` | `auto` | Selects geometry policy. |
-| `--tile-width` | integer greater than or equal to 5 | none | Valid only with `--layout manual`. |
-| `--tile-height` | integer greater than or equal to 1 | none | Valid only with `--layout manual`. |
+| `-l`, `--layout` | `auto`, `compact`, `balanced`, `large`, `manual` | `auto` | Selects geometry policy. |
+| `-w`, `--tile-width` | integer greater than or equal to 5 | none | Valid only with `--layout manual`. |
+| `-t`, `--tile-height` | integer greater than or equal to 1 | none | Valid only with `--layout manual`. |
+| `-c`, `--clear`, `--clear-database` | none | none | Deletes saved games and scores. |
 | `-h`, `--help` | none | none | Prints help without requiring a TTY. |
 | `-V`, `--version` | none | none | Prints the package version without requiring a TTY. |
 
@@ -28,30 +61,27 @@ Manual mode requires both dimensions. Unknown options, malformed dimensions, par
 - Resize events trigger a complete redraw using the new geometry.
 - Tile labels use the tested `tui-big-text` 8x8 font: full pixels in tiles of at least eight rows, Unicode quadrants in tiles of at least four rows, and a centered plain number only when the pixel font cannot fit without clipping.
 - Preset and manual layouts remain centered instead of stretching.
+- The web frontend preserves the existing visual layout, palette, theme toggle, canvas background, and responsive grid.
 
 ## Input contract
 
-- Arrow keys and `WASD` move the board.
-- `U`, `Z`, and `Backspace` undo the most recent move.
-- `H` opens the high-score view.
-- `R` starts a new board immediately.
-- `Q` and `Esc` leave the game.
-- A new tile appears only after a move changes the board.
-- Game over freezes the final board and overlays the result until an explicit restart, undo, history, or quit action.
-- Performance history supports keyboard selection, page scrolling, mouse-wheel scrolling, direct row clicks, and snapshot browsing.
+- Arrow keys and `W/A/D` move the board (terminal and web); `s` saves.
+- `Backspace` undoes the most recent move (unlimited history).
+- `s` in terminal or web: ask for a name if needed and save. Letter commands are
+  normalized, so a single key press works regardless of Shift/Caps Lock.
+- `p` in terminal or web: list retained parties and resume one.
+- `l` (also `c`) opens the leaderboard; Enter or click on a row shows that
+  party's board.
+- `r` starts a new game; `q` leaves the terminal game or stops the web game. Neither action saves an unretained game.
+- A new tile (2 at 90%, 4 at 10%) appears only after a move changes the board.
 
 ## State contract
 
-- Every board-changing move appends an unbounded undo snapshot containing the board, score, win flag, and game-over flag from immediately before the move.
+- Every board-changing move appends an unbounded undo snapshot containing the board and score from immediately before the move.
 - Ineffective moves do not append undo snapshots, and undo with an empty history is a no-op.
-- Undo restores the full snapshot and resumes play from game over; a new board from `R` clears the undo history.
-- A ranked game-over score is recorded only when the finished run is committed by restart or quit, not when game over is undone.
-- The ten highest scores are persisted as JSON.
-- Every new ranked score stores the exact final 4x4 board for responsive later reconstruction.
-- The canonical path is `$XDG_DATA_HOME/2048/high-scores.json`, falling back to `$HOME/.local/share/2048/high-scores.json` through the platform data-directory API.
-- Legacy `$HOME/.2048_high_scores.json` data is loaded and copied to the canonical path when no canonical file exists.
-- Legacy score entries without a board deserialize with an empty snapshot and remain readable.
-- Corrupt or unreadable score content does not prevent the game from starting; it yields an empty in-memory score table.
+- Undo restores the full board and score and resumes play from game over; a new game clears the undo history.
+- Both frontends persist each move and undo after a game is retained, and mark it `finished` at game over. Undo history is saved with the game.
+- Migration imports existing `high-scores.json` entries as `finished` terminal parties on first run.
 
 ## Terminal lifecycle
 
@@ -66,5 +96,5 @@ Manual mode requires both dimensions. Unknown options, malformed dimensions, par
 | Invalid CLI input | Diagnostic and help on stderr, exit 2. |
 | Non-interactive gameplay | Diagnostic on stderr, no game session. |
 | Selected layout does not fit | In-TUI size diagnostic; resize or quit remains possible. |
-| Score file absent or invalid | Start with an empty score table. |
+| Database absent | Created automatically with the single `PARTIES` table. |
 | Terminal backend failure | Restore terminal state when possible and return the I/O error. |

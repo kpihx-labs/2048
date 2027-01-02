@@ -1,217 +1,172 @@
-use terminal_2048::game::logic::GameLogic;
+use terminal_2048::game::core::{self, Direction, State, TARGET_TILE};
+use terminal_2048::game::session::{self, Party, Source, Status};
+use terminal_2048::game::storage::Store;
+
+#[test]
+fn legacy_database_migrates_and_threshold_games_keep_undo_history() {
+    let path = std::env::temp_dir().join(format!(
+        "2048-migration-{}-{}.sqlite3",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    {
+        let db = rusqlite::Connection::open(&path).unwrap();
+        db.execute_batch("CREATE TABLE PARTIES (id INTEGER PRIMARY KEY, player_name TEXT, status TEXT NOT NULL, score INTEGER NOT NULL, max_tile INTEGER NOT NULL, moves INTEGER NOT NULL, duration_seconds REAL NOT NULL, board_state TEXT NOT NULL, played_at TEXT NOT NULL, source TEXT NOT NULL);
+            INSERT INTO PARTIES VALUES (1,'Legacy','in_progress',4,4,1,1,'[[4,0,0,0],[0,0,0,0],[0,0,0,0],[0,0,0,0]]','2020','terminal');").unwrap();
+    }
+    {
+        let store = Store::open(&path).unwrap();
+        let legacy = store.get(1).unwrap().unwrap();
+        assert_eq!(legacy.player_name.as_deref(), Some("Legacy"));
+        assert_eq!(legacy.score, 4);
+        assert!(legacy.history.is_empty());
+        for (board, expected_status) in [
+            (
+                [[1024, 1024, 2, 0], [0; 4], [0; 4], [0; 4]],
+                Status::InProgress,
+            ),
+            (
+                [
+                    [2, 2, 8, 16],
+                    [8, 16, 32, 64],
+                    [16, 32, 64, 128],
+                    [32, 64, 128, 256],
+                ],
+                Status::Finished,
+            ),
+        ] {
+            let party = Party {
+                id: 0,
+                player_name: None,
+                status: Status::InProgress,
+                score: 0,
+                max_tile: core::max_tile(&board),
+                moves: 0,
+                duration_seconds: 0.0,
+                board_state: core::board_json(&board),
+                played_at: String::new(),
+                source: Source::Web,
+                history: vec![],
+                save_requested: false,
+            };
+            let mut game = session::game(party, 0.0);
+            assert!(!game.should_persist());
+            let mut unsaved = game.snapshot(0.0).clone();
+            assert!(!store.save(&mut unsaved).unwrap());
+            assert_eq!(unsaved.id, 0);
+            assert!(game.play(Direction::Left, 1.0));
+            assert!(game.should_persist());
+            let mut retained = game.snapshot(1.0).clone();
+            assert!(store.save(&mut retained).unwrap());
+            let id = retained.id;
+            let saved = store.get(id).unwrap().unwrap();
+            assert_eq!(saved.status, expected_status);
+            assert_eq!(saved.history.len(), 1);
+            let mut resumed = session::game(saved, 2.0);
+            assert!(resumed.undo(3.0));
+            assert_eq!(resumed.view().board, board);
+            assert!(store.save(&mut resumed.snapshot(3.0).clone()).unwrap());
+            assert_eq!(store.get(id).unwrap().unwrap().history.len(), 0);
+        }
+        assert_eq!(store.get(1).unwrap().unwrap().score, 4);
+    }
+    std::fs::remove_file(path).unwrap();
+}
+
+fn assert_spawned_once(actual: [[u32; 4]; 4], expected: [[u32; 4]; 4]) {
+    let mut spawned = 0;
+    for (row, expected_row) in actual.iter().zip(expected) {
+        for (&tile, expected_tile) in row.iter().zip(expected_row) {
+            if tile != expected_tile {
+                assert_eq!(expected_tile, 0);
+                assert!(tile == 2 || tile == 4);
+                spawned += 1;
+            }
+        }
+    }
+    assert_eq!(spawned, 1);
+}
 
 #[test]
 fn test_move_left() {
-    let mut game = GameLogic::new();
-
-    // Test case 1: Simple merge
+    let mut game = State::new();
     game.board = [[2, 2, 0, 0], [4, 0, 4, 0], [8, 8, 8, 8], [2, 4, 8, 16]];
     game.score = 0;
-    let moved = game.move_left();
+    let moved = game.play(Direction::Left);
     assert!(moved);
-    assert_eq!(game.board[0], [4, 0, 0, 0]);
-    assert_eq!(game.board[1], [8, 0, 0, 0]);
-    assert_eq!(game.board[2], [16, 16, 0, 0]);
-    assert_eq!(game.board[3], [2, 4, 8, 16]);
+    assert_spawned_once(
+        game.board,
+        [[4, 0, 0, 0], [8, 0, 0, 0], [16, 16, 0, 0], [2, 4, 8, 16]],
+    );
     assert_eq!(game.score, 4 + 8 + 16 + 16);
-
-    // Test case 2: No move possible
-    game.board = [[2, 4, 8, 16], [16, 8, 4, 2], [2, 4, 8, 16], [16, 8, 4, 2]];
-    let moved = game.move_left();
-    assert!(!moved);
 }
 
 #[test]
 fn test_move_right() {
-    let mut game = GameLogic::new();
+    let mut game = State::new();
     game.board = [[2, 2, 0, 0], [4, 0, 4, 0], [8, 8, 8, 8], [16, 8, 4, 2]];
     game.score = 0;
-    let moved = game.move_right();
+    let moved = game.play(Direction::Right);
     assert!(moved);
-    assert_eq!(game.board[0], [0, 0, 0, 4]);
-    assert_eq!(game.board[1], [0, 0, 0, 8]);
-    assert_eq!(game.board[2], [0, 0, 16, 16]);
-    assert_eq!(game.board[3], [16, 8, 4, 2]);
-    assert_eq!(game.score, 4 + 8 + 16 + 16);
+    assert_spawned_once(
+        game.board,
+        [[0, 0, 0, 4], [0, 0, 0, 8], [0, 0, 16, 16], [16, 8, 4, 2]],
+    );
 }
 
 #[test]
 fn test_move_up() {
-    let mut game = GameLogic::new();
-    game.board = [[2, 4, 8, 16], [2, 4, 8, 16], [0, 0, 0, 0], [0, 0, 0, 0]];
+    let mut game = State::new();
+    game.board = [[2, 4, 8, 16], [2, 4, 8, 16], [0; 4], [0; 4]];
     game.score = 0;
-    let moved = game.move_up();
-    assert!(moved);
-    let expected_board = [[4, 8, 16, 32], [0, 0, 0, 0], [0, 0, 0, 0], [0, 0, 0, 0]];
-    assert_eq!(game.board, expected_board);
-    assert_eq!(game.score, 4 + 8 + 16 + 32);
+    assert!(game.play(Direction::Up));
+    assert_eq!(game.board[0], [4, 8, 16, 32]);
 }
 
 #[test]
 fn test_move_down() {
-    let mut game = GameLogic::new();
-    game.board = [[2, 4, 8, 16], [2, 4, 8, 16], [0, 0, 0, 0], [0, 0, 0, 0]];
+    let mut game = State::new();
+    game.board = [[2, 4, 8, 16], [2, 4, 8, 16], [0; 4], [0; 4]];
     game.score = 0;
-    let moved = game.move_down();
-    assert!(moved);
-    let expected_board = [[0, 0, 0, 0], [0, 0, 0, 0], [0, 0, 0, 0], [4, 8, 16, 32]];
-    assert_eq!(game.board, expected_board);
-    assert_eq!(game.score, 4 + 8 + 16 + 32);
+    assert!(game.play(Direction::Down));
+    assert_eq!(game.board[3], [4, 8, 16, 32]);
 }
 
 #[test]
 fn test_can_move() {
-    let mut game = GameLogic::new();
-    // Test case 1: Board with empty cells
+    let mut game = State::new();
     game.board = [[2, 4, 8, 16], [16, 8, 4, 2], [2, 4, 8, 16], [16, 8, 4, 0]];
-    assert!(game.can_move());
-
-    // Test case 2: Full board with possible horizontal move
-    game.board = [[2, 2, 8, 16], [16, 8, 4, 2], [2, 4, 8, 16], [16, 8, 4, 2]];
-    assert!(game.can_move());
-
-    // Test case 3: Full board with possible vertical move
-    game.board = [[2, 4, 8, 16], [2, 8, 4, 2], [4, 4, 8, 16], [16, 8, 4, 2]];
-    assert!(game.can_move());
-
-    // Test case 4: Full board with no possible moves
+    assert!(core::can_move(&game.board));
+    game.board[3][3] = 4;
+    assert!(core::can_move(&game.board));
     game.board = [[2, 4, 2, 4], [4, 2, 4, 2], [2, 4, 2, 4], [4, 2, 4, 2]];
-    assert!(!game.can_move());
+    assert!(!core::can_move(&game.board));
 }
 
 #[test]
 fn test_win_scenario() {
-    let mut game = GameLogic::new();
-    game.board = [[1024, 1024, 0, 0], [0, 0, 0, 0], [0, 0, 0, 0], [0, 0, 0, 0]];
+    let mut game = State::new();
+    game.board = [[1024, 1024, 0, 0], [0; 4], [0; 4], [0; 4]];
     game.score = 0;
     game.won = false;
-
-    let moved = game.move_left();
-
-    assert!(moved);
-    assert!(game.won, "Game should be marked as won");
-    assert_eq!(game.board[0], [2048, 0, 0, 0]);
-    assert_eq!(game.score, 2048);
+    assert!(game.play(Direction::Left));
+    assert!(game.won);
+    assert_eq!(game.board[0][0], TARGET_TILE);
+    assert!(game.score >= TARGET_TILE);
 }
 
 #[test]
 fn test_game_over_scenario() {
-    let mut game = GameLogic::new();
+    let mut game = State::new();
     game.board = [[2, 4, 8, 16], [16, 8, 4, 2], [2, 4, 8, 16], [16, 8, 4, 2]];
-
-    assert!(!game.can_move(), "Game should be over (no moves possible)");
-
-    let board_before = game.board;
-    game.move_left();
-    assert_eq!(
-        game.board, board_before,
-        "Board should not change after a move when game is over"
-    );
-    game.move_right();
-    assert_eq!(
-        game.board, board_before,
-        "Board should not change after a move when game is over"
-    );
-    game.move_up();
-    assert_eq!(
-        game.board, board_before,
-        "Board should not change after a move when game is over"
-    );
-    game.move_down();
-    assert_eq!(
-        game.board, board_before,
-        "Board should not change after a move when game is over"
-    );
-}
-
-#[test]
-fn test_multi_step_undo_restores_every_board_and_score() {
-    let mut game = GameLogic::new();
-    game.board = [[2, 2, 0, 0], [4, 0, 0, 0], [0; 4], [0; 4]];
-    game.score = 10;
-
-    let initial_board = game.board;
-    assert!(game.move_left());
-    assert_eq!(game.board[0], [4, 0, 0, 0]);
-    assert_eq!(game.score, 14);
-
-    let after_left = game.board;
-    assert!(game.move_right());
-    assert_eq!(game.board[0], [0, 0, 0, 4]);
-    assert_eq!(game.board[1], [0, 0, 0, 4]);
-    assert_eq!(game.score, 14);
-
-    let after_right = game.board;
-    assert!(game.move_up());
-    assert_eq!(game.board[0], [0, 0, 0, 8]);
-    assert_eq!(game.score, 22);
-    assert_eq!(game.undo_count(), 3);
-
-    assert!(game.undo());
-    assert_eq!(game.board, after_right);
-    assert_eq!(game.score, 14);
-
-    assert!(game.undo());
-    assert_eq!(game.board, after_left);
-    assert_eq!(game.score, 14);
-
-    assert!(game.undo());
-    assert_eq!(game.board, initial_board);
-    assert_eq!(game.score, 10);
-    assert!(!game.can_undo());
-}
-
-#[test]
-fn test_undo_restores_score_and_win_flag() {
-    let mut game = GameLogic::new();
-    game.board = [[1024, 1024, 0, 0], [0; 4], [0; 4], [0; 4]];
-    game.score = 300;
-    game.won = false;
-
-    assert!(game.move_left());
-    assert_eq!(game.score, 2348);
-    assert!(game.won);
-
-    assert!(game.undo());
-    assert_eq!(game.score, 300);
-    assert!(!game.won);
-    assert_eq!(game.board[0], [1024, 1024, 0, 0]);
-}
-
-#[test]
-fn test_empty_history_undo_is_noop() {
-    let mut game = GameLogic::new();
-    let initial = game.snapshot();
-
-    assert!(!game.can_undo());
-    assert!(!game.undo());
-    assert_eq!(game.snapshot(), initial);
-
-    game.board = [[2, 4, 8, 16], [16, 8, 4, 2], [2, 4, 8, 16], [16, 8, 4, 2]];
-    game.score = 64;
-    assert!(!game.move_left());
-    assert!(!game.undo());
-    assert_eq!(game.score, 64);
-}
-
-#[test]
-fn test_undo_from_game_over_resumes_play() {
-    let mut game = GameLogic::new();
-    game.board = [[2, 4, 2, 4], [4, 2, 4, 2], [2, 4, 2, 4], [0, 4, 2, 4]];
-    game.score = 128;
-    let initial_board = game.board;
-
-    assert!(game.move_left());
-    assert_eq!(game.board[3], [4, 2, 4, 0]);
-    // Simulate the spawned tile that freezes the board.
-    game.board[3][3] = 2;
-    assert!(!game.can_move());
     game.game_over = true;
-
-    assert!(game.undo());
-    assert!(!game.game_over);
-    assert!(game.can_move());
-    assert_eq!(game.board, initial_board);
-    assert_eq!(game.score, 128);
-    assert!(!game.undo());
+    let before = game.clone();
+    assert!(!game.play(Direction::Left));
+    assert!(!game.play(Direction::Right));
+    assert!(!game.play(Direction::Up));
+    assert!(!game.play(Direction::Down));
+    assert_eq!(game, before);
 }

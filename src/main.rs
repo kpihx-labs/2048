@@ -11,23 +11,29 @@ fn main() -> std::io::Result<()> {
         }
     };
 
-    let layout = match action {
+    match action {
         CliAction::Help => {
             println!("{}", help());
-            return Ok(());
+            Ok(())
         }
         CliAction::Version => {
             println!("2048 {}", env!("CARGO_PKG_VERSION"));
-            return Ok(());
+            Ok(())
         }
-        CliAction::Run(layout) => layout,
-    };
-
-    if !stdout().is_terminal() {
-        eprintln!("Not running in an interactive terminal.");
-        eprintln!("This game requires an interactive terminal to run.");
-        return Ok(());
+        CliAction::ClearDatabase => {
+            let store = terminal_2048::game::storage::Store::open_default()
+                .map_err(std::io::Error::other)?;
+            let count = store.clear().map_err(std::io::Error::other)?;
+            println!("Deleted {count} saved games and scores.");
+            Ok(())
+        }
+        CliAction::Run(layout) => {
+            if !stdout().is_terminal() {
+                eprintln!("Not running in an interactive terminal.");
+                eprintln!("This game requires an interactive terminal to run.");
+                return Ok(());
+            }
+            GameUI::with_layout(layout).run()
+        }
     }
-    let mut game = GameUI::with_layout(layout);
-    game.run()
 }

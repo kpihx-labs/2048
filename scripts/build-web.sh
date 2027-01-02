@@ -1,6 +1,7 @@
 #!/bin/sh
 set -eu
 cd "$(dirname "$0")/.."
+cargo build --locked --release --bin storage-bridge
 cargo build --locked --release --lib --target wasm32-unknown-unknown --target-dir target
 mkdir -p target/web
 cp web/* target/web/
